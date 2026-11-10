@@ -20,6 +20,8 @@ extern "C" {
 
 /** 检流电阻（mΩ） */
 #define DSO_INA226_SHUNT_MOHM        100
+/** 电流换算除数：1 LSB=2.5µV，cur[mA]=lsb/(R[mΩ]×2/5)。100mΩ→40。 */
+#define DSO_INA226_CUR_DIV           (DSO_INA226_SHUNT_MOHM * 2u / 5u)
 
 /**
  * 过流告警分级阈值（分流电压 LSB，1 LSB = 2.5µV；cur_ma = lsb/40，Rshunt 100mΩ）。
@@ -47,6 +49,7 @@ extern "C" {
 /** INA226 寄存器 */
 #define DSO_INA226_REG_CONFIG        0x00u
 #define DSO_INA226_REG_SHUNT         0x01u
+#define DSO_INA226_REG_BUS           0x02u
 #define DSO_INA226_REG_MASK_EN       0x06u
 #define DSO_INA226_REG_ALERT_LIMIT   0x07u
 
@@ -67,6 +70,12 @@ uint8_t DSO_Ina226_PowerOk(void);
  */
 int32_t DSO_Ina226_GetCurMa(void);
 
+/** 最近母线电压（mV，INA226 0x02，1 LSB=1.25mV）；从未成功时为 0。 */
+uint32_t DSO_Ina226_GetBusMv(void);
+
+/** 真实有效标志：曾成功读取且最近一次也成功（have_data && fail_streak==0）。 */
+uint8_t DSO_Ina226_IsValid(void);
+
 /**
  * 电流告警等级（声光联动四级）：
  *   0=正常(≤59.5mA) 1=预警(>59.5) 2=告警(>70mA) 3=紧急(>105mA)
@@ -82,6 +91,30 @@ void DSO_Ina226_SetAlertLimit(uint16_t lsb);
 
 /** 读 M/E(0x06) 清锁存，释放 ALERT（抑制后调用，立即停响）。 */
 void DSO_Ina226_ClearAlertLatch(void);
+
+/**
+ * 临时诊断快照（ina.get 命令用）。
+ * 前 5 个字段是本次直接读寄存器的实时值；其余是 1s 采样任务缓存。
+ * 注意：读 0x06(MASK/ENABLE) 会清 ALERT 锁存，蜂鸣节奏窗口内慎用。
+ */
+typedef struct {
+    uint16_t config;          /* 0x00 实时 */
+    uint16_t shunt;           /* 0x01 实时，有符号原始 LSB */
+    uint16_t bus;             /* 0x02 实时，1 LSB = 1.25mV */
+    uint16_t mask_en;         /* 0x06 实时 */
+    uint16_t alert_limit;     /* 0x07 实时 */
+    int32_t  cached_shunt_lsb;
+    int32_t  cached_cur_ma;
+    uint16_t fail_streak;
+    uint8_t  configured;
+    uint8_t  have_data;
+    uint8_t  alert_override;
+    uint8_t  read_ok;         /* 1=以上 5 个寄存器全部读成功 */
+    uint8_t  fail_reg;        /* 首个失败寄存器地址；0xFF=无 */
+} DSO_Ina226Debug;
+
+/** 直接读 U10 INA226 寄存器并填充快照；0=全部成功，-1=有失败（看 fail_reg）。 */
+int DSO_Ina226_DebugRead(DSO_Ina226Debug *out);
 
 #ifdef __cplusplus
 }

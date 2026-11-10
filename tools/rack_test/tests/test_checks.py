@@ -92,19 +92,33 @@ class ChecksTests(unittest.TestCase):
     def test_ina44_boundaries(self):
         stats = snapshot(ina226_u44=slot(
             last={"level": 0, "over_cur": 0, "valid": 1},
-            fields={"cur_ma": field(118, 120)}))
+            fields={"cur_ma": field(1350, 1370)}))
         results = checks.module_checks(self.cfg, stats, stats)
         self.assertEqual(self._find(results, "INA44-01").status, checks.PASS)
         stats = snapshot(ina226_u44=slot(
             last={"level": 0, "over_cur": 0, "valid": 1},
-            fields={"cur_ma": field(130, 135)}))
+            fields={"cur_ma": field(1530, 1560)}))
         results = checks.module_checks(self.cfg, stats, stats)
         self.assertEqual(self._find(results, "INA44-01").status, checks.WARN)
         stats = snapshot(ina226_u44=slot(
             last={"level": 2, "over_cur": 1, "valid": 1},
-            fields={"cur_ma": field(160, 170)}))
+            fields={"cur_ma": field(1700, 1750)}))
         results = checks.module_checks(self.cfg, stats, stats)
         self.assertEqual(self._find(results, "INA44-01").status, checks.FAIL)
+
+    def test_ina_zero_current_fails(self):
+        stats = snapshot(ina226_u44=slot(
+            last={"level": 0, "over_cur": 0, "valid": 1},
+            fields={"cur_ma": field(0, 0)}))
+        results = checks.module_checks(self.cfg, stats, stats)
+        self.assertEqual(self._find(results, "INA44-01").status, checks.FAIL)
+
+    def test_ina_invalid_fails(self):
+        stats = snapshot(ina226_u10=slot(
+            last={"level": 0, "over_cur": 0, "valid": 0},
+            fields={"cur_ma": field(55, 56)}))
+        results = checks.module_checks(self.cfg, stats, stats)
+        self.assertEqual(self._find(results, "INA10-01").status, checks.FAIL)
 
     # ---------------------------------------------------------------- BGM
     def test_bgm_no_signal(self):

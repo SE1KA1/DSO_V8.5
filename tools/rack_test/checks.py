@@ -236,9 +236,11 @@ def module_checks(cfg, baseline: dict, final: dict,
     out: List[CheckResult] = []
     out.extend(_sht40(cfg, baseline))
     out.extend(_ina(cfg, baseline, "ina226_u10", cfg.ina10_warn_ma,
-                    cfg.ina10_restore_ma, "U10 bridge-board current"))
+                    cfg.ina10_restore_ma, cfg.ina10_min_ma,
+                    "U10 bridge-board current"))
     out.extend(_ina(cfg, baseline, "ina226_u44", cfg.ina44_warn_ma,
-                    cfg.ina44_restore_ma, "U44 core-board current"))
+                    cfg.ina44_restore_ma, cfg.ina44_min_ma,
+                    "U44 core-board current"))
     out.extend(_bgm(cfg, baseline, freq_hz))
     out.extend(_pcal(cfg, baseline))
     out.extend(_atecc_steady(cfg, final))
@@ -302,7 +304,7 @@ def _sht40(cfg, stats: dict) -> List[CheckResult]:
 
 
 def _ina(cfg, stats: dict, module: str, warn_ma: int, restore_ma: int,
-         title: str) -> List[CheckResult]:
+         min_ma: int, title: str) -> List[CheckResult]:
     cid = "INA10-01" if module.endswith("u10") else "INA44-01"
     eid = "INA10-02" if module.endswith("u10") else "INA44-02"
     if not _has_frames(stats, module):
@@ -321,8 +323,10 @@ def _ina(cfg, stats: dict, module: str, warn_ma: int, restore_ma: int,
     if level != 0 or over != 0:
         status, detail = FAIL, "level=%d over_cur=%d" % (level, over)
     elif valid != 1:
-        status, detail = WARN, "valid=0 (firmware hard-codes 1 today)"
-    elif cmax > warn_ma or cmin < -1000:
+        status, detail = FAIL, "valid=0 (sensor read failed)"
+    elif cmin < min_ma:
+        status, detail = FAIL, "current below lower bound"
+    elif cmax > warn_ma:
         status, detail = FAIL, "current outside range"
     elif cmax >= restore_ma:
         status, detail = WARN, "current near restore threshold"
@@ -333,11 +337,11 @@ def _ina(cfg, stats: dict, module: str, warn_ma: int, restore_ma: int,
         measured={"cur_ma": cur, "level": level, "over_cur": over,
                   "valid": valid},
         thresholds={"warn_ma": warn_ma, "restore_ma": restore_ma,
-                    "level": 0, "over_cur": 0},
+                    "min_ma": min_ma, "level": 0, "over_cur": 0},
         detail=detail,
         source=["User/dso/dso_module_upload.c:292-328",
                 "User/dso/dso_ina226.h:33-39" if module.endswith("u10")
-                else "User/dso/dso_ina226_u44.h:28-33"])]
+                else "User/dso/dso_ina226_u44.h:31-41"])]
     events = _events(stats, module)
     if module.endswith("u44"):
         out.append(CheckResult(

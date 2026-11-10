@@ -73,7 +73,10 @@ class ReceiverTests(unittest.TestCase):
             lambda: self.stats.snapshot()["modules"]["sht40"]["count"] == 1))
         snap = self.stats.snapshot()
         self.assertEqual(snap["modules"]["sht40"]["last_data"]["temp_dezi"], 245)
-        self.assertGreaterEqual(snap["connections"]["fin_closes"], 1)
+        # The frame count and the EOF close are processed in separate loop
+        # iterations; wait for the close instead of racing it.
+        self.assertTrue(wait_for(
+            lambda: self.stats.snapshot()["connections"]["fin_closes"] >= 1))
 
     def test_split_packet(self):
         line = self._sht_line(seq=2, ts=2000)

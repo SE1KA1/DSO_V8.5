@@ -231,11 +231,11 @@ class FakeDevice:
             return {"temp_dezi": 245 + jitter, "rh_centi": 4523,
                     "temp_ok": 1, "hi_alarm": 0, "level": 0}
         if module == "ina226_u10":
-            return {"cur_ma": 50 + jitter, "over_cur": 0, "valid": 1,
-                    "level": 0}
+            return {"cur_ma": 55 + jitter, "over_cur": 0, "valid": 1,
+                    "level": 0, "bus_mv": 3298}
         if module == "ina226_u44":
-            return {"cur_ma": 118 + jitter, "over_cur": 0, "valid": 1,
-                    "level": 0}
+            return {"cur_ma": 1266 + jitter, "over_cur": 0, "valid": 1,
+                    "level": 0, "bus_mv": 4687}
         if module == "bgm_adc_dac":
             return {"freq_valid": 0, "freq_state": 4, "freq_millihz": 0,
                     "gate_us": 0, "edge_count": 0, "ref_ticks": 0,

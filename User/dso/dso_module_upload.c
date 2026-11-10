@@ -294,12 +294,14 @@ static void mup_task(void *pv)
             char js[128];
             uint8_t ok = DSO_Ina226_PowerOk();
             uint8_t over = (ok == 0u) ? 1u : 0u;
+            uint8_t valid = DSO_Ina226_IsValid();
             snprintf(js, sizeof(js),
                      "{\"cur_ma\":%ld,\"over_cur\":%u,\"valid\":%u,"
-                     "\"level\":%u}",
+                     "\"level\":%u,\"bus_mv\":%lu}",
                      (long)DSO_Ina226_GetCurMa(), (unsigned)over,
-                     (unsigned)1u,    /* TODO: 有效标志 API 就绪后取真实值 */
-                     (unsigned)DSO_Ina226_GetLevel());
+                     (unsigned)valid,
+                     (unsigned)DSO_Ina226_GetLevel(),
+                     (unsigned long)DSO_Ina226_GetBusMv());
             mup_send("ina226_u10", "module.data", js);
             if (!prev_over && over) {
                 mup_send("ina226_u10", "module.event",
@@ -318,12 +320,14 @@ static void mup_task(void *pv)
             char js[128];
             uint8_t ok44 = DSO_Ina226U44_PowerOk();
             uint8_t over44 = (ok44 == 0u) ? 1u : 0u;
+            uint8_t valid44 = DSO_Ina226U44_IsValid();
             snprintf(js, sizeof(js),
                      "{\"cur_ma\":%ld,\"over_cur\":%u,\"valid\":%u,"
-                     "\"level\":%u}",
+                     "\"level\":%u,\"bus_mv\":%lu}",
                      (long)DSO_Ina226U44_GetCurMa(), (unsigned)over44,
-                     (unsigned)1u,    /* TODO: 有效标志 API 就绪后取真实值 */
-                     (unsigned)DSO_Ina226U44_GetLevel());
+                     (unsigned)valid44,
+                     (unsigned)DSO_Ina226U44_GetLevel(),
+                     (unsigned long)DSO_Ina226U44_GetBusMv());
             mup_send("ina226_u44", "module.data", js);
         }
 

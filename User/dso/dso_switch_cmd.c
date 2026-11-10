@@ -7,6 +7,9 @@
  *   请求  {"cmd":"get_switch","params":{},"seq":8}
  *   应答  {"ver":"0.9","type":"ack","seq":7,"cmd":"set_sw","result":"ok","error":""}
  *   应答  {"ver":"0.9","type":"ack","seq":8,"cmd":"get_switch","result":"ok","error":"","data":{"sw":16383,"led":5,"temp":245,"temp_ok":1}}
+ *   调试  {"cmd":"ina.get","seq":9} → data.u44/u10 的 INA226 寄存器快照
+ *         （临时命令，用于判读 U44 0mA）
+ *   调试  {"cmd":"sht.get","seq":10} → raw_t/raw_rh + 换算值（温度核查）
  *
  * sw = 14-bit bitmap（bit0=SW1 … bit13=SW14），led = 3-bit（bit0=心跳 bit1=温度报警 bit2=电流报警）。
  * temp = SHT40 温度（十分之一 ℃，245 = 24.5℃）；temp_ok=1 表示传感器有效。
@@ -33,6 +36,11 @@
 #include "semphr.h"           /* 命令分发串行化锁（必须在 FreeRTOS.h 之后） */
 #include <string.h>
 #include <stdio.h>
+
+/* 临时诊断：ina.get 读取 INA226 寄存器快照。定位 U44 0mA 后改为 0/删除。 */
+#define DSO_INA_DEBUG_GET 1
+/* 临时诊断：sht.get 读取 SHT40 原始 T/RH 计数与换算值。 */
+#define DSO_SHT_DEBUG_GET 1
 
 /* 蜂鸣器静音状态：set_buzzer 命令置位，节奏引擎/串口任务读取。
  * 定义在文件顶部，因 DSO_Switch_Cmd_HandleLine()（下方）与 getter 均需引用。 */
@@ -225,6 +233,75 @@ static int sw_cmd_handle_locked(const char *line, char *reply, size_t reply_sz,
                  (unsigned)DSO_Switch_BuzzerMute());
         return 1;
     }
+
+#if DSO_INA_DEBUG_GET
+    if (strcmp(cmd, "ina.get") == 0) {
+        /* 临时诊断：直接读 U44/U10 INA226 寄存器。前 5 个字段为实时值，
+         * cur_ma/fail/configured/have_data 为 1s 采样任务缓存。
+         * 注意：读 0x06 会清 ALERT 锁存，蜂鸣节奏窗口内慎用。 */
+        DSO_Ina226U44Debug u44;
+        DSO_Ina226Debug u10;
+
+        (void)DSO_Ina226U44_DebugRead(&u44);
+        (void)DSO_Ina226_DebugRead(&u10);
+
+        snprintf(reply, reply_sz,
+                 "{\"ver\":\"0.9\",\"type\":\"ack\",\"seq\":%d,"
+                 "\"cmd\":\"ina.get\",\"result\":\"ok\",\"error\":\"\","
+                 "\"data\":{"
+                 "\"u44\":{\"read_ok\":%u,\"fail_reg\":%u,\"config\":%u,"
+                 "\"shunt\":%d,\"shunt_ma\":%ld,\"bus_mv\":%lu,"
+                 "\"mask\":%u,\"alert_limit\":%u,\"cur_ma\":%ld,"
+                 "\"fail\":%u,\"configured\":%u,\"have_data\":%u},"
+                 "\"u10\":{\"read_ok\":%u,\"fail_reg\":%u,\"config\":%u,"
+                 "\"shunt\":%d,\"shunt_ma\":%ld,\"bus_mv\":%lu,"
+                 "\"mask\":%u,\"alert_limit\":%u,\"cur_ma\":%ld,"
+                 "\"fail\":%u,\"configured\":%u,\"have_data\":%u,"
+                 "\"alert_override\":%u}"
+                 "}}",
+                 seq,
+                 (unsigned)u44.read_ok, (unsigned)u44.fail_reg,
+                 (unsigned)u44.config,
+                 (int)(int16_t)u44.shunt,
+                 (long)DSO_Ina226U44_LsbToMa((int32_t)(int16_t)u44.shunt),
+                 (unsigned long)((uint32_t)u44.bus * 5u / 4u),
+                 (unsigned)u44.mask_en, (unsigned)u44.alert_limit,
+                 (long)u44.cached_cur_ma,
+                 (unsigned)u44.fail_streak, (unsigned)u44.configured,
+                 (unsigned)u44.have_data,
+                 (unsigned)u10.read_ok, (unsigned)u10.fail_reg,
+                 (unsigned)u10.config,
+                 (int)(int16_t)u10.shunt,
+                 (long)((int32_t)(int16_t)u10.shunt /
+                        (int32_t)DSO_INA226_CUR_DIV),
+                 (unsigned long)((uint32_t)u10.bus * 5u / 4u),
+                 (unsigned)u10.mask_en, (unsigned)u10.alert_limit,
+                 (long)u10.cached_cur_ma,
+                 (unsigned)u10.fail_streak, (unsigned)u10.configured,
+                 (unsigned)u10.have_data, (unsigned)u10.alert_override);
+        return 1;
+    }
+#endif /* DSO_INA_DEBUG_GET */
+
+#if DSO_SHT_DEBUG_GET
+    if (strcmp(cmd, "sht.get") == 0) {
+        /* 缓存快照，不触发 I2C；raw 值来自最近一次 CRC 成功的测量。 */
+        DSO_Sht40Debug s;
+        DSO_Sht40_DebugRead(&s);
+        snprintf(reply, reply_sz,
+                 "{\"ver\":\"0.9\",\"type\":\"ack\",\"seq\":%d,"
+                 "\"cmd\":\"sht.get\",\"result\":\"ok\",\"error\":\"\","
+                 "\"data\":{\"raw_t\":%u,\"raw_rh\":%u,"
+                 "\"temp_centi\":%ld,\"temp_dezi\":%ld,\"rh_centi\":%ld,"
+                 "\"valid\":%u,\"fail\":%u,\"have_data\":%u}}",
+                 seq,
+                 (unsigned)s.raw_t, (unsigned)s.raw_rh,
+                 (long)s.temp_centi, (long)s.temp_dezi, (long)s.rh_centi,
+                 (unsigned)s.valid, (unsigned)s.fail_streak,
+                 (unsigned)s.have_data);
+        return 1;
+    }
+#endif /* DSO_SHT_DEBUG_GET */
 
     if (strcmp(cmd, "reboot") == 0) {
         /* 远程复位（GUI 复位键）：本函数只置"待复位"标志，真正的软复位由喂狗任务

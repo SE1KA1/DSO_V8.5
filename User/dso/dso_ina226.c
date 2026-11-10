@@ -3,7 +3,7 @@
  * @brief INA226AIDGSR 电流监测（软件 I2C BSP_I2C_UI，PB7/PB8，与 PCAL6524/SHT40 同总线）。
  *
  * 配置（首次成功后不再重复写）：
- *   Config 0x0527   AVG=16、VBUSCT/VSHCT=1.1ms、连续 shunt+bus；AlertPol=0(开漏低有效)
+ *   Config 0x4527   AVG=16、VBUSCT/VSHCT=1.1ms、连续 shunt+bus；AlertPol=0(开漏低有效)
  *   Alert Limit     DSO_INA226_ALERT_LSB（告警线 2800 LSB = 7.0mV ≈ 70mA）
  *   Mask/Enable     0x8001（SOL=1 + LEN 锁存）
  * 过流时 ALERT 引脚拉低并锁存；非引擎响铃窗口每周期读 Mask/Enable 清锁存
@@ -18,12 +18,14 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
+#include <string.h>
 
-/* INA226 分流寄存器 1 LSB = 2.5µV；Rshunt=100mΩ → cur[mA] = lsb * 0.025 = lsb/40 */
+/* INA226 分流寄存器 1 LSB = 2.5µV；cur[mA] = lsb/(R[mΩ]×2/5)，100mΩ→lsb/40 */
 #define INA226_UV_PER_LSB    5     /* 2.5µV，为避免小数 ×2 后 /2：lsb*5/2 µV */
 #define INA226_SHUNT_MOHM    DSO_INA226_SHUNT_MOHM
 
 static volatile int32_t s_shunt_lsb = 0;   /* 最近分流原始值（有符号 LSB） */
+static volatile uint32_t s_bus_mv = 0;     /* 最近母线电压（mV） */
 static volatile uint8_t s_power_ok = 1;    /* 默认正常（LED2 亮） */
 static volatile uint8_t s_level = 0;       /* 分级：0正常 1预警 2告警 3紧急 */
 static volatile uint8_t s_have_data = 0;   /* 曾读到过有效样本 */
@@ -58,7 +60,7 @@ static int ina226_rreg16(uint8_t reg, uint16_t *val)
 
 static int ina226_configure(void)
 {
-    if (ina226_wreg16(DSO_INA226_REG_CONFIG, 0x0527u) != 0) return -1;
+    if (ina226_wreg16(DSO_INA226_REG_CONFIG, 0x4527u) != 0) return -1;
     if (ina226_wreg16(DSO_INA226_REG_ALERT_LIMIT, DSO_INA226_ALERT_LSB) != 0) return -1;
     /* M/E: SOL(bit15) 使能分流过压告警 + LEN(bit0) 锁存(ALERT 保持低直到读 M/E)。
      * APOL(bit1)=0 → 开漏低有效。注意：AFF 标志在 bit4(0x0010)，不是 bit9！ */
@@ -70,8 +72,10 @@ static void ina226_measure_once(void)
 {
     uint16_t me = 0;
     uint16_t shunt_raw = 0;
-    int rc;
+    uint16_t bus_raw = 0;
+    int rc = 0;                 /* 蜂鸣抑制窗口跳过 M/E 读时也不能未初始化 */
     int32_t lsb;
+    int32_t mag;
     uint8_t aff;
     uint8_t alarm;
 
@@ -94,25 +98,32 @@ static void ina226_measure_once(void)
     if (rc == 0) {
         rc = ina226_rreg16(DSO_INA226_REG_SHUNT, &shunt_raw);
     }
+    if (rc == 0) {
+        rc = ina226_rreg16(DSO_INA226_REG_BUS, &bus_raw);
+    }
     BSP_I2C_UI_Unlock();
     if (rc != 0) goto fail;
 
     lsb = (int32_t)(int16_t)shunt_raw;   /* 有符号分流值 */
+    s_bus_mv = (uint32_t)bus_raw * 5u / 4u;   /* 1 LSB = 1.25mV */
     /* M/E 读回：bit15=SOL 使能, bit4=AFF(告警标志,含锁存事件), bit3=CVRF(转换完成,恒置), bit1=APOL */
     aff = ((me & 0x0010u) != 0u && s_alert_override == 0u) ? 1u : 0u;
     s_shunt_lsb = lsb;
     s_have_data = 1u;
     s_fail_streak = 0u;
 
+    /* 判警按绝对值：shunt 极性接反时 lsb 为负，直接用 lsb 比较会
+     * 永远不触发过流。电流方向保留在 GetCurMa()/遥测里。 */
+    mag = (lsb < 0) ? -lsb : lsb;
     /* 分级判警（纯分流阈值，四级）；AFF 只作"曾触发"参考不强制等级
      * （芯片锁存可能残留，真实等级一律按当前分流值定）。
      * 恢复需连续 3 周期正常（软件锁存防抖）。 */
-    alarm = (aff != 0u) || (lsb > (int32_t)DSO_INA226_ALERT_LSB);
-    if (lsb > (int32_t)DSO_INA226_EMERG_LSB) {
+    alarm = (aff != 0u) || (mag > (int32_t)DSO_INA226_ALERT_LSB);
+    if (mag > (int32_t)DSO_INA226_EMERG_LSB) {
         s_level = 3u;
-    } else if (lsb > (int32_t)DSO_INA226_ALERT_LSB) {
+    } else if (mag > (int32_t)DSO_INA226_ALERT_LSB) {
         s_level = 2u;
-    } else if (lsb > (int32_t)DSO_INA226_WARN_LSB) {
+    } else if (mag > (int32_t)DSO_INA226_WARN_LSB) {
         s_level = 1u;
     } else {
         s_level = 0u;
@@ -120,7 +131,7 @@ static void ina226_measure_once(void)
     if (alarm) {
         s_power_ok = 0u;
         s_normal_count = 0u;
-    } else if (lsb <= (int32_t)DSO_INA226_RESTORE_LSB) {
+    } else if (mag <= (int32_t)DSO_INA226_RESTORE_LSB) {
         if (++s_normal_count >= 3u) {
             s_power_ok = 1u;
         }
@@ -134,7 +145,8 @@ static void ina226_measure_once(void)
     }
     if (!s_power_ok && !s_reported_over) {
         s_reported_over = 1u;
-        printf("[INA226] OVER-CURRENT cur=%ldmA (alert low)\r\n", (long)(lsb / 40));
+        printf("[INA226] OVER-CURRENT cur=%ldmA (alert low)\r\n",
+               (long)(lsb / (int32_t)DSO_INA226_CUR_DIV));
     } else if (s_power_ok && s_reported_over) {
         s_reported_over = 0u;
         printf("[INA226] current normal again\r\n");
@@ -181,7 +193,17 @@ uint8_t DSO_Ina226_PowerOk(void)
 int32_t DSO_Ina226_GetCurMa(void)
 {
     if (!s_have_data) return 0;
-    return s_shunt_lsb / 40;   /* lsb*0.025 mA；Rshunt 固定 100mΩ */
+    return s_shunt_lsb / (int32_t)DSO_INA226_CUR_DIV;
+}
+
+uint32_t DSO_Ina226_GetBusMv(void)
+{
+    return s_bus_mv;
+}
+
+uint8_t DSO_Ina226_IsValid(void)
+{
+    return (s_have_data != 0u && s_fail_streak == 0u) ? 1u : 0u;
 }
 
 uint8_t DSO_Ina226_GetLevel(void)
@@ -205,4 +227,47 @@ void DSO_Ina226_ClearAlertLatch(void)
     BSP_I2C_UI_Lock();
     (void)ina226_rreg16(DSO_INA226_REG_MASK_EN, &me);   /* 读即清锁存 */
     BSP_I2C_UI_Unlock();
+}
+
+int DSO_Ina226_DebugRead(DSO_Ina226Debug *out)
+{
+    int rc = 0;
+
+    if (out == NULL) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->fail_reg = 0xFFu;
+
+    BSP_I2C_UI_Lock();
+    if (ina226_rreg16(DSO_INA226_REG_CONFIG, &out->config) != 0) {
+        if (out->fail_reg == 0xFFu) out->fail_reg = DSO_INA226_REG_CONFIG;
+        rc = -1;
+    }
+    if (ina226_rreg16(DSO_INA226_REG_SHUNT, &out->shunt) != 0) {
+        if (out->fail_reg == 0xFFu) out->fail_reg = DSO_INA226_REG_SHUNT;
+        rc = -1;
+    }
+    if (ina226_rreg16(DSO_INA226_REG_BUS, &out->bus) != 0) {
+        if (out->fail_reg == 0xFFu) out->fail_reg = DSO_INA226_REG_BUS;
+        rc = -1;
+    }
+    if (ina226_rreg16(DSO_INA226_REG_MASK_EN, &out->mask_en) != 0) {
+        if (out->fail_reg == 0xFFu) out->fail_reg = DSO_INA226_REG_MASK_EN;
+        rc = -1;
+    }
+    if (ina226_rreg16(DSO_INA226_REG_ALERT_LIMIT, &out->alert_limit) != 0) {
+        if (out->fail_reg == 0xFFu) out->fail_reg = DSO_INA226_REG_ALERT_LIMIT;
+        rc = -1;
+    }
+    BSP_I2C_UI_Unlock();
+
+    out->read_ok = (rc == 0) ? 1u : 0u;
+    out->cached_shunt_lsb = s_shunt_lsb;
+    out->cached_cur_ma = DSO_Ina226_GetCurMa();
+    out->fail_streak = s_fail_streak;
+    out->configured = s_configured;
+    out->have_data = s_have_data;
+    out->alert_override = s_alert_override;
+    return rc;
 }

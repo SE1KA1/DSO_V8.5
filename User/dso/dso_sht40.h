@@ -71,6 +71,24 @@ uint8_t DSO_Sht40_HiAlarm(void);
  */
 uint8_t DSO_Sht40_GetLevel(void);
 
+/**
+ * 临时诊断快照（sht.get 命令用）：最近一次成功测量的原始 16 位值和换算值。
+ * raw_t/raw_rh 为 SHT40 的 T/RH 原始计数；temp_centi/rh_centi 为换算结果。
+ */
+typedef struct {
+    uint16_t raw_t;
+    uint16_t raw_rh;
+    int32_t  temp_centi;   /* 百分之一 ℃ */
+    int32_t  temp_dezi;    /* 十分之一 ℃（上报值） */
+    int32_t  rh_centi;     /* 百分之一 %RH */
+    uint8_t  valid;        /* 最近一次有效 */
+    uint8_t  fail_streak;  /* 连续失败次数 */
+    uint8_t  have_data;    /* 上电后是否曾成功 */
+} DSO_Sht40Debug;
+
+/** 读取缓存快照（不触发 I2C 测量）；out 为空则忽略。 */
+void DSO_Sht40_DebugRead(DSO_Sht40Debug *out);
+
 #ifdef __cplusplus
 }
 #endif

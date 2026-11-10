@@ -19,9 +19,10 @@ EVENTS = ("overcurrent", "recovered", "comm_lost")
 
 
 def data(cur_ma: int, over_cur: int = 0, valid: int = 1,
-         level: int = 0) -> dict:
+         level: int = 0, bus_mv: int = 0) -> dict:
     return {"cur_ma": int(cur_ma), "over_cur": int(over_cur),
-            "valid": int(valid), "level": int(level)}
+            "valid": int(valid), "level": int(level),
+            "bus_mv": int(bus_mv)}
 
 
 def event_data(event: str, level: str = "warning", detail: str = "") -> dict:
@@ -41,6 +42,9 @@ def validate_data(d: dict) -> list[str]:
     lv = d.get("level")
     if not isinstance(lv, int) or not (0 <= lv <= 3):
         errs.append(f"level out of range: {lv!r}")
+    b = d.get("bus_mv")
+    if b is not None and (not isinstance(b, int) or not (0 <= b <= 40000)):
+        errs.append(f"bus_mv out of range: {b!r}")
     return errs
 
 
@@ -75,9 +79,11 @@ def decode(line: str) -> dict:
 
 
 def _self_test() -> int:
-    l1 = make_frame("module.data", data(125), seq=40, ts_ms=4200000)
+    l1 = make_frame("module.data", data(1266, bus_mv=4687), seq=40,
+                    ts_ms=4200000)
     assert decode(l1)["data"]["level"] == 0
-    assert decode(l1)["data"]["cur_ma"] == 125
+    assert decode(l1)["data"]["cur_ma"] == 1266
+    assert decode(l1)["data"]["bus_mv"] == 4687
     l2 = make_frame("module.event", event_data("overcurrent"), seq=41, ts_ms=1)
     assert decode(l2)["data"]["event"] == "overcurrent"
     for bad in (data(30000), data(0, over_cur=7)):

@@ -18,6 +18,9 @@
 /* 缓存：百分之一 ℃ / 百分之一 %RH；0 仅表示"尚未成功"（配合 s_valid 判读） */
 static int32_t s_temp_centi = 0;
 static int32_t s_rh_centi = 0;      /* 相对湿度 ×100（0..10000 = 0..100.00 %RH） */
+static uint16_t s_raw_t = 0;        /* 最近一次成功测量的原始 T 计数 */
+static uint16_t s_raw_rh = 0;       /* 最近一次成功测量的原始 RH 计数 */
+static uint8_t s_have_data = 0;     /* 上电后是否曾成功 */
 static uint8_t s_valid = 0;       /* 1=最近有效 */
 static uint8_t s_fail_streak = 0;
 static uint8_t s_reported_invalid = 0;   /* 已打印过"失效"诊断（防刷屏） */
@@ -86,6 +89,9 @@ static void sht40_measure_once(void)
 
         s_temp_centi = centi;
         s_rh_centi = rh;
+        s_raw_t = (uint16_t)raw;
+        s_raw_rh = (uint16_t)raw_rh;
+        s_have_data = 1u;
         s_valid = 1u;
         s_fail_streak = 0u;
         if (!s_reported_first_ok) {
@@ -165,4 +171,19 @@ uint8_t DSO_Sht40_GetLevel(void)
         return 1u;
     }
     return 0u;
+}
+
+void DSO_Sht40_DebugRead(DSO_Sht40Debug *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    out->raw_t = s_raw_t;
+    out->raw_rh = s_raw_rh;
+    out->temp_centi = s_temp_centi;
+    out->temp_dezi = DSO_Sht40_GetTempDezi();
+    out->rh_centi = s_rh_centi;
+    out->valid = s_valid;
+    out->fail_streak = s_fail_streak;
+    out->have_data = s_have_data;
 }

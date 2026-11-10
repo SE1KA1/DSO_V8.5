@@ -84,11 +84,14 @@ class RackConfig:
     ina10_alert_ma: int = 70       # 2800 LSB
     ina10_emerg_ma: int = 105      # 4200 LSB
     ina10_restore_ma: int = 56     # 2240 LSB
-    # ina226_u44: dso_ina226_u44.h:28-33 (LSB / 8 = mA)
-    ina44_warn_ma: int = 136       # 1088 LSB
-    ina44_alert_ma: int = 160      # 1280 LSB
-    ina44_emerg_ma: int = 240      # 1920 LSB
-    ina44_restore_ma: int = 128    # 1024 LSB
+    ina10_min_ma: int = 1          # lower bound: 0mA means invalid/absent
+    # ina226_u44: 20mΩ, 1 LSB=0.125mA; FPGA core board measured ~1.26–1.37A.
+    # Rated 1.9A (old 160mA/118mA margin ≈1.36×).
+    ina44_warn_ma: int = 1615       # 12920 LSB
+    ina44_alert_ma: int = 1900      # 15200 LSB
+    ina44_emerg_ma: int = 2850      # 22800 LSB
+    ina44_restore_ma: int = 1520    # 12160 LSB
+    ina44_min_ma: int = 1           # lower bound: 0mA means invalid/absent
     # continuity
     max_gap_ms: int = 3000
     warn_gap_ms: int = 5000
