@@ -417,18 +417,9 @@ int main(void)
     printf("[PH8] IDR=%d\r\n", (int)((GPIOH->IDR >> 8) & 1));
     APP_INFO_PRINTF("[BOOT] FPGA reset released\r\n");
 
-    /* 试验：PG10 拉高 */
-    {
-        GPIO_InitTypeDef gpio_pg10 = {0};
-
-        __HAL_RCC_GPIOG_CLK_ENABLE();
-        gpio_pg10.Pin   = GPIO_PIN_10;
-        gpio_pg10.Mode  = GPIO_MODE_OUTPUT_PP;
-        gpio_pg10.Pull  = GPIO_NOPULL;
-        gpio_pg10.Speed = GPIO_SPEED_FREQ_LOW;
-        HAL_GPIO_Init(GPIOG, &gpio_pg10);
-        HAL_GPIO_WritePin(GPIOG, GPIO_PIN_10, GPIO_PIN_SET);
-    }
+    /* PG10 = SP706T PFO#（低有效开漏）：由 DSO_Watchdog_Init() 配成输入上拉。
+     * 原“试验：PG10 拉高”把它配成推挽输出并驱动高，会与 PFO# 的
+     * 开漏输出争抢（且掩盖电源故障指示），2026-11-11 按原理图移除。 */
 
     /* 与 LCD_RGB_FB_ADDR / 物理缓冲 0 一致 */
     if (LTDC_Layer1->CFBAR != VRAM_PHYSICAL_0_ADDR) {

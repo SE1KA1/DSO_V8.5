@@ -10,6 +10,7 @@
  *   调试  {"cmd":"ina.get","seq":9} → data.u44/u10 的 INA226 寄存器快照
  *         （临时命令，用于判读 U44 0mA）
  *   调试  {"cmd":"sht.get","seq":10} → raw_t/raw_rh + 换算值（温度核查）
+ *   调试  {"cmd":"pcal.get","seq":11} → PCAL6524 寄存器回读 + 写通路返回码
  *
  * sw = 14-bit bitmap（bit0=SW1 … bit13=SW14），led = 3-bit（bit0=心跳 bit1=温度报警 bit2=电流报警）。
  * temp = SHT40 温度（十分之一 ℃，245 = 24.5℃）；temp_ok=1 表示传感器有效。
@@ -29,6 +30,8 @@
 #include "dso_config.h"       /* DSO_AUTH_DEV_SOFTKEY（Stage 2C 软件后端开关） */
 #include "dso_auth_soft.h"    /* DEV 软件 P-256 后端 */
 #include "bsp.h"              /* stm32h7xx_hal + bsp_uart_fifo（提供 USART_TypeDef/__IO 前置） */
+#include "bsp_i2c_ui.h"       /* pcal.get：软件 I2C 寄存器回读 */
+#include "bsp_pcal6524.h"     /* pcal.get：PCAL6524 地址/驱动 */
 #include "lwip/netif.h"
 #include "debug_uart_lock.h"
 #include "FreeRTOS.h"
@@ -41,6 +44,8 @@
 #define DSO_INA_DEBUG_GET 1
 /* 临时诊断：sht.get 读取 SHT40 原始 T/RH 计数与换算值。 */
 #define DSO_SHT_DEBUG_GET 1
+/* 临时诊断：pcal.get 回读 PCAL6524 OUT/IN/CFG 寄存器，并返回写通路返回码。 */
+#define DSO_PCAL_DEBUG_GET 1
 
 /* 蜂鸣器静音状态：set_buzzer 命令置位，节奏引擎/串口任务读取。
  * 定义在文件顶部，因 DSO_Switch_Cmd_HandleLine()（下方）与 getter 均需引用。 */
@@ -302,6 +307,51 @@ static int sw_cmd_handle_locked(const char *line, char *reply, size_t reply_sz,
         return 1;
     }
 #endif /* DSO_SHT_DEBUG_GET */
+
+#if DSO_PCAL_DEBUG_GET
+    if (strcmp(cmd, "pcal.get") == 0) {
+        /* 临时诊断：回读 PCAL6524 的 OUT/IN/CFG 寄存器，并给出最近一次
+         * BSP_PCAL6524_WriteP0P1() 的返回码。get_switch.sw 只是软件模型，
+         * 本命令才证明 I2C 输出是否真的写进了芯片。
+         * 读 IN0/IN1 是该端口引脚的实际电平（输出配置下即回读驱动电平）。
+         * 全程持 BSP_I2C_UI 互斥锁，避免与 YDS/开关写并发。 */
+        DSO_SwitchHwDebug dbg;
+        uint8_t out0 = 0xFFu, out1 = 0xFFu;
+        uint8_t in0  = 0xFFu, in1  = 0xFFu;
+        uint8_t cfg0 = 0xFFu, cfg1 = 0xFFu;
+        int r_out0, r_out1, r_in0, r_in1, r_cfg0, r_cfg1, probe;
+
+        DSO_Switch_HwDebugGet(&dbg);
+
+        BSP_I2C_UI_Lock();
+        probe  = BSP_I2C_UI_Probe(PCAL6524_I2C_ADDR7);
+        r_out0 = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x04u, &out0); /* OUT0 */
+        r_out1 = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x05u, &out1); /* OUT1 */
+        r_in0  = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x00u, &in0);  /* IN0  */
+        r_in1  = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x01u, &in1);  /* IN1  */
+        r_cfg0 = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x0Cu, &cfg0); /* CFG0 */
+        r_cfg1 = BSP_I2C_UI_ReadReg(PCAL6524_I2C_ADDR7, 0x0Du, &cfg1); /* CFG1 */
+        BSP_I2C_UI_Unlock();
+
+        snprintf(reply, reply_sz,
+                 "{\"ver\":\"0.9\",\"type\":\"ack\",\"seq\":%d,"
+                 "\"cmd\":\"pcal.get\",\"result\":\"ok\",\"error\":\"\","
+                 "\"data\":{\"addr\":%u,\"probe_rc\":%d,"
+                 "\"init_rc\":%d,\"write_count\":%lu,\"last_wr_rc\":%d,"
+                 "\"last_p0p1\":%u,\"expect_p0p1\":%u,\"sw\":%u,"
+                 "\"out0_rc\":%d,\"out0\":%u,\"out1_rc\":%d,\"out1\":%u,"
+                 "\"in0_rc\":%d,\"in0\":%u,\"in1_rc\":%d,\"in1\":%u,"
+                 "\"cfg0_rc\":%d,\"cfg0\":%u,\"cfg1_rc\":%d,\"cfg1\":%u}}",
+                 seq, (unsigned)PCAL6524_I2C_ADDR7, probe,
+                 dbg.init_rc, (unsigned long)dbg.write_count, dbg.last_wr_rc,
+                 (unsigned)dbg.last_p0p1, (unsigned)dbg.expect_p0p1,
+                 (unsigned)DSO_Switch_GetBitmap(),
+                 r_out0, (unsigned)out0, r_out1, (unsigned)out1,
+                 r_in0,  (unsigned)in0,  r_in1,  (unsigned)in1,
+                 r_cfg0, (unsigned)cfg0, r_cfg1, (unsigned)cfg1);
+        return 1;
+    }
+#endif /* DSO_PCAL_DEBUG_GET */
 
     if (strcmp(cmd, "reboot") == 0) {
         /* 远程复位（GUI 复位键）：本函数只置"待复位"标志，真正的软复位由喂狗任务

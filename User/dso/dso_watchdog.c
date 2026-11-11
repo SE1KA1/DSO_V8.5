@@ -5,6 +5,7 @@
  * SP706 看门狗超时典型 1.6s：WDI 需在该时间内发生跳变，否则 RESET# 拉低。
  * 本任务每 500ms 翻转 PB9 电平提供跳变；PB9 原 LED3 在当前固件无调用，安全。
  * PFO#(电源故障/输出)接 PG10：本固件 FMC16 用 NE1=PD7，PG10 无占用，按输入读；
+ * LCD RGB 当前 pinset 用 PH6/PH7/PH8/PH3，不占 PG10；bsp_camera 未调用。
  * 若后续 PG10 复用作 FMC NE3/其它，将 DSO_WDOG_READ_PFO 置 0。
  * 远程恢复 = GUI/后端可下发 reboot：置标志后由本任务延迟执行 NVIC_SystemReset()
  * （软件复位，见 DSO_Watchdog_RequestReboot）。
@@ -35,7 +36,9 @@ void DSO_Watchdog_RequestReboot(void)
 uint8_t DSO_Watchdog_Pfo(void)
 {
 #if DSO_WDOG_READ_PFO
-    return (uint8_t)((GPIOC->IDR >> 10) & 1u);
+    /* 2026-11-11 按原理图修正：PFO# 实际接 PG10（此前误读 PC10）。
+     * PFO# 低有效开漏：1=未断言（正常），0=电源故障。 */
+    return (uint8_t)((GPIOG->IDR >> 10) & 1u);
 #else
     return 0xFFu;
 #endif
@@ -60,11 +63,11 @@ static void wdog_init_gpio(void)
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
 #endif
 #if DSO_WDOG_READ_PFO
-    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOG_CLK_ENABLE();
     g.Pin = GPIO_PIN_10;
     g.Mode = GPIO_MODE_INPUT;
     g.Pull = GPIO_PULLUP;
-    HAL_GPIO_Init(GPIOC, &g);
+    HAL_GPIO_Init(GPIOG, &g);   /* PG10 = PFO#（低有效，上拉） */
 #endif
 }
 

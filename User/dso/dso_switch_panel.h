@@ -48,6 +48,19 @@ void DSO_Switch_SetLed(int led, uint8_t on);
 /** 返回 idx 属于哪一组: 1=10位组, 0=4位组。 */
 int DSO_Switch_Is10Bit(int idx);
 
+/** PCAL6524 写通路诊断快照（pcal.get 用）。
+ *  last_rc 是最近一次 BSP_PCAL6524_WriteP0P1() 的返回码（0=成功）。 */
+typedef struct {
+    int      init_rc;        /* BSP_PCAL6524_Init() 返回码，0=I2C ACK/初始化成功 */
+    int      last_wr_rc;     /* 最近一次写 P0P1 的返回码 */
+    uint16_t last_p0p1;      /* 最近一次实际写出的 P0P1 值（未取反前的输出值） */
+    uint16_t expect_p0p1;    /* 按当前开关 bitmap 应写出的 P0P1 值 */
+    uint32_t write_count;    /* 写 P0P1 次数 */
+} DSO_SwitchHwDebug;
+
+/** 读取 PCAL6524 写通路诊断快照；out 为 NULL 时忽略。 */
+void DSO_Switch_HwDebugGet(DSO_SwitchHwDebug *out);
+
 #ifdef __cplusplus
 }
 #endif

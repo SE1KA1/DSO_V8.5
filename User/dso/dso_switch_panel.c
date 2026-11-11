@@ -25,6 +25,14 @@ static uint16_t s_sw_bitmap = 0;
 /* 3 个 LED：0=灭 1=亮 */
 static uint8_t s_led[SW_LED_COUNT] = {0, 0, 0};
 
+/* PCAL6524 写通路诊断（pcal.get）：记录初始化/最近一次写的返回码与实际值。
+ * BSP_PCAL6524_WriteP0P1() 的返回值原先被丢弃，I2C 写失败在软件 bitmap 上
+ * 看不出来；这里保留下来供调试命令读取。 */
+static int      s_pcal_init_rc = -999;
+static int      s_last_wr_rc = -999;
+static uint16_t s_last_p0p1 = 0;
+static uint32_t s_write_count = 0;
+
 /* B10（idx 9）悬空不可控 */
 #define SW_IDX_UNUSED  9
 
@@ -70,8 +78,14 @@ static void switch_phy_enable(void)
 
 static void switch_write_hw(void)
 {
+    uint16_t v = switch_to_p0p1(s_sw_bitmap);
+    int rc;
+
     switch_phy_enable();
-    (void)BSP_PCAL6524_WriteP0P1(switch_to_p0p1(s_sw_bitmap));
+    rc = BSP_PCAL6524_WriteP0P1(v);
+    s_last_p0p1 = v;
+    s_last_wr_rc = rc;
+    s_write_count++;
 }
 
 void DSO_Switch_Init(void)
@@ -87,6 +101,7 @@ void DSO_Switch_Init(void)
 
     /* 初始化 PCAL6524 并写初始开关态（全 OFF） */
     rc = BSP_PCAL6524_Init();
+    s_pcal_init_rc = rc;
     printf("[SW] pcal init=%d\r\n", rc);   /* 诊断：0=PCAL6524@0x22 应答正常 */
 
     /* 诊断：扫描 PB7/PB8 总线 0x20-0x27，定位 PCAL6524 地址并确认 MCP23017(0x26) 存活 */
@@ -187,4 +202,14 @@ void DSO_Switch_SetLed(int led, uint8_t on)
 int DSO_Switch_Is10Bit(int idx)
 {
     return (idx >= 0 && idx < SW_DIP10_COUNT) ? 1 : 0;
+}
+
+void DSO_Switch_HwDebugGet(DSO_SwitchHwDebug *out)
+{
+    if (out == NULL) return;
+    out->init_rc     = s_pcal_init_rc;
+    out->last_wr_rc  = s_last_wr_rc;
+    out->last_p0p1   = s_last_p0p1;
+    out->expect_p0p1 = switch_to_p0p1(s_sw_bitmap);
+    out->write_count = s_write_count;
 }
