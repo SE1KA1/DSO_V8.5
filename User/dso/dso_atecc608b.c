@@ -2761,6 +2761,212 @@ static int atecc_write_slot32(uint8_t slot, const uint8_t data[32])
     return rc;
 }
 
+/* ==================== 生产专用：Slot8/9 数据槽（默认关闭） ====================
+ * 槽位规划见 Markdown/ATECC生产预置与Lock_Runbook.md §3.1：
+ *   Slot8 = DeviceID（16B ASCII），Slot9 = CA 公钥 64B 或 32B 指纹。
+ * 红线：只写 Slot8/9 的 block0/1；不 Lock、不碰 OTP、不改配置区；
+ *       DSO_ATECC_SLOT89_WRITE_ENABLE=0 时写函数直接拒绝；无自动任务/命令入口。 */
+
+#if DSO_ATECC_SLOT89_WRITE_ENABLE
+/* 写前置检查：目标已钉死、配置区已锁(0x57==0x00)、数据区未锁(0x56==0x55)、
+ * 目标槽未 slot-locked、地址编码为规格的 slot*8。任一不满足即拒绝。 */
+static int atecc_slot89_check(uint8_t slot)
+{
+    uint8_t cfg2[32];
+    uint8_t locked;
+    int rc;
+
+    if (slot != DSO_ATECC_DEVICEID_SLOT && slot != DSO_ATECC_CAKEY_SLOT) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    if (atecc_prov_target_ok() == 0) {
+        return DSO_ATECC_ERR_IO;
+    }
+    rc = DSO_Atecc608b_ReadConfig32(2u, cfg2);   /* 0x40–0x5F */
+    if (rc != 0) {
+        return rc;
+    }
+    if (cfg2[ATECC_CFG_LOCK_CONFIG_OFF - 0x40u] != 0x00u) {
+        DebugUartLock();
+        printf("[ATECC-P] REFUSE slot%u: config not locked (0x57=0x%02X)\r\n",
+               (unsigned)slot,
+               (unsigned)cfg2[ATECC_CFG_LOCK_CONFIG_OFF - 0x40u]);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    if (cfg2[ATECC_CFG_LOCK_VALUE_OFF - 0x40u] != 0x55u) {
+        DebugUartLock();
+        printf("[ATECC-P] REFUSE slot%u: data zone locked (0x56=0x%02X)\r\n",
+               (unsigned)slot,
+               (unsigned)cfg2[ATECC_CFG_LOCK_VALUE_OFF - 0x40u]);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    locked = cfg2[ATECC_CFG_SLOT_LOCKED_OFF - 0x40u + (slot / 8u)];
+    if ((locked & (uint8_t)(1u << (slot % 8u))) != 0u) {
+        DebugUartLock();
+        printf("[ATECC-P] REFUSE slot%u: slot is locked (SlotLocked=0x%02X)\r\n",
+               (unsigned)slot, (unsigned)locked);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    if (s_data_addr_mul != 8u) {
+        DebugUartLock();
+        printf("[ATECC-P] REFUSE slot%u: data addr mul=%u (spec is 8)\r\n",
+               (unsigned)slot, (unsigned)s_data_addr_mul);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_PARAM;
+    }
+    return 0;
+}
+#endif /* DSO_ATECC_SLOT89_WRITE_ENABLE */
+
+int DSO_Atecc608b_ReadDataSlot32(uint8_t slot, uint8_t block, uint8_t out[32])
+{
+    uint16_t addr;
+    int rc;
+
+    if (out == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    if ((slot != DSO_ATECC_DEVICEID_SLOT && slot != DSO_ATECC_CAKEY_SLOT) ||
+        block > 1u || s_data_addr_mul != 8u) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    addr = (uint16_t)((uint16_t)slot * 8u + (uint16_t)block);
+    rc = DSO_Atecc608b_Exec(ATECC_OP_READ, s_write_mode, addr,
+                            NULL, 0u, out, 32u);
+    if (rc == 32) {
+        return 0;
+    }
+    return (rc < 0) ? rc : DSO_ATECC_ERR_IO;
+}
+
+int DSO_Atecc608b_WriteDataSlot32(uint8_t slot, uint8_t block,
+                                  const uint8_t data[32])
+{
+#if DSO_ATECC_SLOT89_WRITE_ENABLE
+    uint8_t rb[32];
+    uint16_t addr;
+    int rc;
+
+    if (data == NULL || block > 1u) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    rc = atecc_slot89_check(slot);
+    if (rc != 0) {
+        return rc;
+    }
+    addr = (uint16_t)((uint16_t)slot * 8u + (uint16_t)block);
+    rc = DSO_Atecc608b_Exec(ATECC_OP_WRITE, s_write_mode, addr,
+                            data, 32u, NULL, 0u);
+    /* 与 atecc_write_slot32 相同的 CRC/状态判定：状态 0x00 说明芯片已接受 */
+    if (rc == DSO_ATECC_ERR_CRC && DSO_Atecc608b_LastStatus() == 0x00u) {
+        rc = 0;
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    rc = DSO_Atecc608b_ReadDataSlot32(slot, block, rb);
+    if (rc != 0) {
+        return rc;
+    }
+    if (memcmp(rb, data, 32u) != 0) {
+        DebugUartLock();
+        printf("[ATECC-P] slot%u block%u readback MISMATCH\r\n",
+               (unsigned)slot, (unsigned)block);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_VERIFY;
+    }
+    return 0;
+#else
+    (void)slot;
+    (void)block;
+    (void)data;
+    DebugUartLock();
+    printf("[ATECC-P] REFUSE: DSO_ATECC_SLOT89_WRITE_ENABLE=0\r\n");
+    DebugUartUnlock();
+    return DSO_ATECC_ERR_EXEC;
+#endif
+}
+
+int DSO_Atecc608b_ProvisionDeviceIdSlot(const char id16[16])
+{
+    uint8_t blk[32];
+    uint8_t i;
+
+    if (id16 == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    for (i = 0u; i < 16u; i++) {
+        if ((uint8_t)id16[i] < 0x20u || (uint8_t)id16[i] > 0x7Eu) {
+            return DSO_ATECC_ERR_PARAM;   /* 只接受可打印 ASCII 的 16 字符 ID */
+        }
+    }
+    memset(blk, 0, sizeof(blk));
+    memcpy(blk, id16, 16u);
+    return DSO_Atecc608b_WriteDataSlot32(DSO_ATECC_DEVICEID_SLOT, 0u, blk);
+}
+
+int DSO_Atecc608b_ProvisionCaKeySlot(const uint8_t *key, uint16_t len)
+{
+    uint8_t blk[32];
+    int rc;
+
+    if (key == NULL || (len != 32u && len != 64u)) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    memcpy(blk, key, 32u);
+    rc = DSO_Atecc608b_WriteDataSlot32(DSO_ATECC_CAKEY_SLOT, 0u, blk);
+    if (rc != 0) {
+        return rc;
+    }
+    if (len == 64u) {
+        memcpy(blk, key + 32u, 32u);
+    } else {
+        memset(blk, 0, sizeof(blk));      /* 32B 指纹：清掉可能的旧后半段 */
+    }
+    return DSO_Atecc608b_WriteDataSlot32(DSO_ATECC_CAKEY_SLOT, 1u, blk);
+}
+
+int DSO_Atecc608b_ReadDeviceIdSlot(char out17[17])
+{
+    uint8_t blk[32];
+    int rc;
+
+    if (out17 == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    rc = DSO_Atecc608b_ReadDataSlot32(DSO_ATECC_DEVICEID_SLOT, 0u, blk);
+    if (rc != 0) {
+        return rc;
+    }
+    memcpy(out17, blk, 16u);
+    out17[16] = '\0';
+    return 0;
+}
+
+int DSO_Atecc608b_ReadCaKeySlot(uint8_t out[64])
+{
+    uint8_t blk[32];
+    int rc;
+
+    if (out == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    rc = DSO_Atecc608b_ReadDataSlot32(DSO_ATECC_CAKEY_SLOT, 0u, blk);
+    if (rc != 0) {
+        return rc;
+    }
+    memcpy(out, blk, 32u);
+    rc = DSO_Atecc608b_ReadDataSlot32(DSO_ATECC_CAKEY_SLOT, 1u, blk);
+    if (rc != 0) {
+        return rc;
+    }
+    memcpy(out + 32u, blk, 32u);
+    return 0;
+}
+
 /* 第1步（**只读**，零写入）：用小矩阵判定"数据区"命令的 Param1 与地址编码。
  * 两条对照：
  *   (a) 已知的 Config 32B 读法（0x80、地址 0）必须等于配置块 0 —— 证明判据方法可信；

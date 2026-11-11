@@ -25,6 +25,10 @@
 | `DSO_ATECC_PROV_GENKEY` | 0 | 旧 GenKey 实验，默认关闭 |
 | `DSO_Atecc608b_LockZone()` | — | 显式 Lock Config/Data；默认被宏拒绝 |
 | `DSO_Atecc608b_ProvisionSlot0Locked()` | — | Config 已锁、Data 未锁时写 Slot0 |
+| `DSO_ATECC_SLOT89_WRITE_ENABLE` | **0** | 为 0 时 Slot8/9 写函数直接拒绝；读函数仍可用 |
+| `DSO_Atecc608b_WriteDataSlot32()` | — | 生产专用：写 Slot8/9 block0/1，写后回读比对 |
+| `DSO_Atecc608b_ProvisionDeviceIdSlot()` | — | Slot8 = DeviceID（16B ASCII） |
+| `DSO_Atecc608b_ProvisionCaKeySlot()` | — | Slot9 = CA 公钥 64B 或 32B 指纹 |
 
 **没有任何自动开机 Lock 任务，也没有串口入口。** 生产构建需要单独、
 受控地调用上述函数；不要把它们接到默认启动路径。
@@ -123,13 +127,20 @@ rc = DSO_Atecc608b_ProvisionSlot0Locked(priv32, pub_expect64);
 
 ### 4.4 写 Slot8 / Slot9（DeviceID 与 CA 公钥）
 
-> 当前固件只有 Slot0 预置函数；写 Slot8/9 需要新增受控的数据槽写 helper
-> （复用 `atecc_write_slot32` 的 32 字节写路径），**本阶段不实现、不执行**。
+> 写 helper 已实现但**默认关闭**：`DSO_ATECC_SLOT89_WRITE_ENABLE=0`
+> 时 `WriteDataSlot32/ProvisionDeviceIdSlot/ProvisionCaKeySlot` 直接拒绝；
+> 读函数（`ReadDataSlot32/ReadDeviceIdSlot/ReadCaKeySlot`）不受限制。
+> 没有任何自动任务或串口/TCP 入口，只能由生产构建显式调用。
+> 写前置检查：`probe_done` + 地址钉死、`0x57==0x00`（Config 已锁）、
+> `0x56==0x55`（Data 未锁）、目标槽未 slot-locked、地址编码为 slot*8。
 
-- Slot8：DeviceID 16 字节 ASCII + 补 0 到 32/72 字节；写后读回逐字节比对；
-- Slot9：CA 公钥 64 字节 X‖Y（或 32 字节 SHA-256 指纹）+ 补 0；
-  写后读回比对；若 golden config 设了 `KeyConfig[9]=0x0004`，可在锁定后
-  做一次 `Verify(Stored)` 自测；
+- Slot8：`DSO_Atecc608b_ProvisionDeviceIdSlot(id16)`，16 字节 ASCII + 补 0；
+  写后读回 32B 比对；
+- Slot9：`DSO_Atecc608b_ProvisionCaKeySlot(key, 64)`（X‖Y）或
+  `(key, 32)`（SHA-256 指纹，block1 自动清零）；写后逐块读回比对；
+  若 golden config 设了 `KeyConfig[9]=0x0004`，可在锁定后做一次
+  `Verify(Stored)` 自测；
+- 核对：`ReadDeviceIdSlot()` / `ReadCaKeySlot()`；
 - 只写 Slot8/9，不动其它数据槽；不碰 OTP；
 - 失败：Data lock 前可重写；连续失败则停止并换片。
 
@@ -178,7 +189,8 @@ rc = DSO_Atecc608b_LockZone(ATECC_LOCK_MODE_DATA, golden_cfg, pub_expect64);
 - Stage 1 只读；`DSO_AUTH_DEV_SOFTKEY=1`；
 - `DSO_ATECC_LOCK_ENABLE=0`；
 - 实际占用槽 = **0**；Slot0/8/9 只做了规划，未写入任何密钥/数据；
-- **本阶段只做文档与规划：不写配置区、不写数据槽、不 Lock、不碰 OTP。**
+- Slot8/9 写 helper 已实现但 `DSO_ATECC_SLOT89_WRITE_ENABLE=0`，调用会直接拒绝；
+- **本阶段只做文档/规划/代码准备：不写配置区、不写数据槽、不 Lock、不碰 OTP。**
 - 只有另建的生产构建 + 可牺牲备用片 + golden config 冻结后，才按 4.1–4.6
   顺序执行；当前调试片永远不执行本 Runbook 的 Lock 步骤。
 

@@ -189,6 +189,17 @@ extern "C" {
 /** 预留给生产一次性任务；本仓库不创建自动 Lock 任务。 */
 #define DSO_ATECC_LOCK_ONESHOT     0u
 
+/* ---- 生产专用：Slot8/9 数据槽写入（DeviceID / CA 公钥或指纹）----
+ * 默认 0：WriteDataSlot32/ProvisionDeviceIdSlot/ProvisionCaKeySlot 直接拒绝；
+ * 读函数不受此宏限制（只读，用于核对）。
+ * 只允许 Slot8/9、block0/1；要求配置区已锁、数据区未锁、目标槽未 slot-lock；
+ * 写后自动回读 32B 比对。无自动任务、无串口/TCP 入口。 */
+#ifndef DSO_ATECC_SLOT89_WRITE_ENABLE
+#define DSO_ATECC_SLOT89_WRITE_ENABLE 0u
+#endif
+#define DSO_ATECC_DEVICEID_SLOT     8u
+#define DSO_ATECC_CAKEY_SLOT        9u
+
 /* ---- 可逆实验：SlotConfig[5] 0x8F8F -> 0x0000（**唯一一次的配置区写**，DEV ONLY）----
  * 目的：分离"数据区 0x0F 是槽策略导致"还是"配置区未锁定导致"。步骤：
  *   1) 只读验址：Read(0x02, P1=0x00, P2=0x0007) 必须回 8F 8F 8F 8F（证明 P2 是**字号**）；
@@ -380,6 +391,34 @@ int DSO_Atecc608b_LockZone(uint8_t mode, const uint8_t golden_cfg[128],
  */
 int DSO_Atecc608b_ProvisionSlot0Locked(const uint8_t priv[32],
                                        const uint8_t pub_expect[64]);
+
+/* ---- 生产专用：Slot8/9 数据槽（**默认关闭**，见 DSO_ATECC_SLOT89_WRITE_ENABLE）----
+ * Slot8 = DeviceID（16 字节 ASCII），Slot9 = CA 公钥 64B（X||Y）或 32B 指纹。
+ * 读写均要求 `s_probe_done` 且地址已钉死；写还要求配置区已锁（0x57==0x00）、
+ * 数据区未锁（0x56==0x55）、目标槽未 slot-locked。写后读回 32B 比对。
+ * 只支持 72B 槽的 block0/block1（覆盖 DeviceID 16B 与 CA 公钥 64B）。 */
+
+/** 读数据槽 32B 块（只读）。slot 仅允许 8/9，block 0/1。
+ *  @return 0 成功；DSO_ATECC_ERR_PARAM 参数/地址编码不支持；其余为传输/状态错误。 */
+int DSO_Atecc608b_ReadDataSlot32(uint8_t slot, uint8_t block, uint8_t out[32]);
+
+/** 写数据槽 32B 块（生产专用；宏=0 时拒绝）。写后读回比对。
+ *  @return 0 成功；DSO_ATECC_ERR_VERIFY 回读不一致；其余为拒绝/传输/状态错误。 */
+int DSO_Atecc608b_WriteDataSlot32(uint8_t slot, uint8_t block,
+                                  const uint8_t data[32]);
+
+/** 写 Slot8 = DeviceID（16 字节 ASCII，自动补 0 到 32B）并回读比对。 */
+int DSO_Atecc608b_ProvisionDeviceIdSlot(const char id16[16]);
+
+/** 写 Slot9 = CA 公钥（len=64，X||Y）或指纹（len=32）；32B 时 block1 清零。
+ *  写后逐块回读比对。 */
+int DSO_Atecc608b_ProvisionCaKeySlot(const uint8_t *key, uint16_t len);
+
+/** 读 Slot8 DeviceID，输出 16 字符 + NUL（out 需 17 字节）。 */
+int DSO_Atecc608b_ReadDeviceIdSlot(char out17[17]);
+
+/** 读 Slot9 的 64 字节（32B 指纹时后半段为 0），供生产核对。 */
+int DSO_Atecc608b_ReadCaKeySlot(uint8_t out[64]);
 
 /** 创建"SlotConfig[5] -> 0x0000"可逆实验任务（**1024 字栈**；受 DSO_ATECC_CFG5_ONESHOT 控制）。
  *  只写配置区 word 7（字节 0x1C-0x1F）里的 0x1E/0x1F 两个字节；不 Lock、不碰 OTP。 */
