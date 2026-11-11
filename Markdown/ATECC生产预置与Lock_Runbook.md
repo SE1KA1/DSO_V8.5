@@ -8,10 +8,12 @@
 
 ## 1. 适用范围
 
-- 生产预置：把设备 P-256 私钥放入 Slot0，锁定 Config zone，再锁定
-  Data+OTP zone，使 `atecc.auth_start/auth_verify` 使用片内 ECDSA。
-- 不适用于当前未锁定的调试板；调试阶段继续使用
-  `DSO_AUTH_DEV_SOFTKEY=1` 的软件 P-256 DEV 链。
+- 生产预置：把设备 P-256 私钥放入 Slot0，把 DeviceID 与 CA 公钥放入
+  Slot8/Slot9，锁定 Config zone，再锁定 Data+OTP zone，使
+  `atecc.auth_start/auth_verify` 使用片内 ECDSA。
+- **本 Runbook 当前只是规划/演练文档；本阶段不执行任何写配置、写数据槽、
+  Lock 或 OTP 操作。** 当前调试板继续 `DSO_AUTH_DEV_SOFTKEY=1` 软件链。
+- 生产执行必须另建受控构建/脚本，并在可牺牲的备用片上先完整演练。
 
 ## 2. 当前代码护栏
 
@@ -32,7 +34,10 @@
 1. **可牺牲的备用 ATECC608B/板子**，先完成一次完整流程演练。
 2. 已审查并冻结的 128 字节配置（golden config）：
    - I2C 地址 0x60；
-   - Slot0 = ECC P-256 私钥/Sign-only；
+   - Slot0 = ECC P-256 私钥/Sign-only，**SlotConfig[0] 必须从出厂
+     `0x2083` 改为 `0x0083`**（见 3.1），否则 Write/GenKey 都会被
+     WriteConfig=2 拒绝；
+   - Slot8 = DeviceID，Slot9 = CA 公钥（或 32B 指纹）；
    - SlotConfig/KeyConfig/OTP 与数据手册/CryptoAuthLib 一致；
    - 生成配置哈希并归档。
 3. 生产公钥/证书已登记到后端；私钥不进入固件/仓库。
@@ -40,13 +45,56 @@
    `probe_done` 已置位、`s_addr` 已钉死到探测地址。
 5. 操作人确认：**本操作不可逆**；失败处理是换片，不是回滚。
 
+### 3.1 槽位分配（规划，不在本阶段执行）
+
+ATECC608B 共 **16 个数据槽（Slot0–15）**；Slot0–7 为 36 B，Slot8–15
+为 72 B。本方案只用 3 个槽：
+
+| 槽 | 用途 | 容量 | 目标 SlotConfig | 目标 KeyConfig | 说明 |
+|---|---|---|---|---|---|
+| **0** | 设备 P-256 私钥（Sign-only） | 36 B | `0x0083` | `0x0004`（P-256） | 出厂 `0x2083` 的 WriteConfig=2 禁止写/GenKey，**必须先改**；IsSecret=1，不可读 |
+| **8** | DeviceID（16 字节 ASCII，补 0） | 72 B | `0x0000` | `0x0000`（data） | 明文可读；Data lock 后只读 |
+| **9** | CA 公钥 64 B（X‖Y）或 32 B SHA-256 指纹 | 72 B | `0x0000` | `0x0004`（片内验签）或 `0x0000`（仅存储） | 明文可读；Data lock 后只读 |
+| 1/2 | **不用** | 36 B | — | — | 出厂 ECC 私钥槽，WriteConfig=2 不可写；Slot2 也放不下 72 B 公钥 |
+| 5 | 仅写路径实验 | 36 B | `0x8F8F` | `0x0000` | 不存应用数据 |
+| 3/4/6/7 | 不用 | 36 B | — | — | 出厂秘密/受限，需改配置才可用 |
+| 10–14 | 空闲 | 72 B | `0x0000` | `0x0000` | 出厂明文可读写，可直接用 |
+| 15 | 空闲但受限 | 72 B | `0x8FAF` | `0x0000` | 需改配置才可写 |
+
+数量：总 16；本方案规划 **3 个**（0/8/9），其余 13 个未用（其中 Slot10–14
+共 5 个可直接写）。当前调试片实际占用 **0 个**。
+
+**golden config 相对出厂的必改项**（字节按小端）：
+
+| 配置区偏移 | 字段 | 出厂值 | 目标值 | 说明 |
+|---|---|---|---|---|
+| `0x14–0x15` | SlotConfig[0] | `83 20`（`0x2083`） | `83 00`（`0x0083`） | WriteConfig 2(Never) → 0(Always)，否则 4.3 写 Slot0 必失败 |
+| `0x72–0x73` | KeyConfig[9] | `00 00` | `04 00`（`0x0004`） | 仅“片内 Verify(Stored)”需要；只存公钥/指纹则保持 `00 00` |
+| 其余 | — | — | 不变 | Slot8/9 的 SlotConfig 保持出厂 `0x0000` |
+
+写入注意：
+
+- 配置区 Write 是 **4 字节字**，`Param2` 是**字号**不是字节偏移；
+- `0x14–0x17` 是 word 5，含 SlotConfig[0]（低半）和 SlotConfig[1]
+  （高半 `87 20`）⇒ 必须**读-改-写**，目标 word = `83 00 87 20`；
+- `0x70–0x73` 是 word 28，含 KeyConfig[8]（低半 `00 00`）和 KeyConfig[9]
+  （高半）⇒ 目标 word = `00 00 04 00`；
+- 写完整块回读 128 字节，与 golden **0 差异**后才允许进入 4.2。
+
 ## 4. 严格顺序
 
 ### 4.1 写配置（备用片先验证）
 
-- 只用受控的生产配置写入路径；写后整块回读 128 字节，与 golden 0 差异。
+1. 只读复验：`Info rev[2]==0x60`、`0x56/0x57==0x55`、`probe_done=1`；
+2. 读 128 字节配置区，计算并归档 SHA-256；
+3. 按 3.1 的“必改项”做**读-改-写**：
+   - word 5：`83 00 87 20`（SlotConfig[0]=0x0083，保留 SlotConfig[1]）；
+   - word 28：`00 00 04 00`（KeyConfig[9]=0x0004；仅存储则跳过）；
+4. 整块回读 128 字节，与 golden **0 差异**；有差异立即停止，不 Lock；
+5. 不发送 Lock，不碰 OTP。
+
 - 当前调试片不写配置。
-- 不发送 Lock。
+- 配置区在 LockConfig 前仍可重写，但**一旦 4.2 执行就不可逆**；写错只能换片。
 
 ### 4.2 LockConfig
 
@@ -68,17 +116,31 @@ rc = DSO_Atecc608b_ProvisionSlot0Locked(priv32, pub_expect64);
 
 - 要求 `0x57==0x00`（Config 已锁）、`0x56==0x55`（Data 未锁）、
   Slot0 未 slot-locked；
+- **前置断言：SlotConfig[0] 必须是 `0x0083`**（读配置区 `0x14–0x15`
+  核对）；仍是 `0x2083` 时直接停止，芯片会回 `0x0F` 且 Config 已锁；
 - 写 Slot0 后读回公钥与 `pub_expect64` 比对；
 - 不匹配时仍可在 Data lock 前重写/换钥匙；不要 LockData。
 
-### 4.4 签名验证
+### 4.4 写 Slot8 / Slot9（DeviceID 与 CA 公钥）
+
+> 当前固件只有 Slot0 预置函数；写 Slot8/9 需要新增受控的数据槽写 helper
+> （复用 `atecc_write_slot32` 的 32 字节写路径），**本阶段不实现、不执行**。
+
+- Slot8：DeviceID 16 字节 ASCII + 补 0 到 32/72 字节；写后读回逐字节比对；
+- Slot9：CA 公钥 64 字节 X‖Y（或 32 字节 SHA-256 指纹）+ 补 0；
+  写后读回比对；若 golden config 设了 `KeyConfig[9]=0x0004`，可在锁定后
+  做一次 `Verify(Stored)` 自测；
+- 只写 Slot8/9，不动其它数据槽；不碰 OTP；
+- 失败：Data lock 前可重写；连续失败则停止并换片。
+
+### 4.5 签名验证
 
 - `atecc.auth_start` 下发 32 字节挑战；
 - `atecc.auth_verify`/本地验证签名；
 - 公钥与后端登记值一致；
 - 失败：在 Data lock 前修正；不要继续 LockData。
 
-### 4.5 LockData + OTP
+### 4.6 LockData + OTP
 
 ```c
 rc = DSO_Atecc608b_LockZone(ATECC_LOCK_MODE_DATA, golden_cfg, pub_expect64);
@@ -95,6 +157,9 @@ rc = DSO_Atecc608b_LockZone(ATECC_LOCK_MODE_DATA, golden_cfg, pub_expect64);
   - `atecc.get_devid` 正常；
   - `atecc.get_pubkey` 与登记公钥一致；
   - `atecc.auth_start/auth_verify` 通过；
+  - Slot8 读回 16 字节 DeviceID，与登记值一致；
+  - Slot9 读回 CA 公钥/指纹，与登记值一致（若设了 `KeyConfig[9]=0x0004`，
+    `Verify(Stored)` 自测通过）；
   - `get_license`/License 流程正常；
 - 配置区写入/数据区写入被拒（预期）；
 - 记录 serial4/UID/配置哈希/lock 字节/签名证据，归档到生产记录。
@@ -112,7 +177,10 @@ rc = DSO_Atecc608b_LockZone(ATECC_LOCK_MODE_DATA, golden_cfg, pub_expect64);
 - `lock_config=0/lock_data=0`（0x55/0x55）；
 - Stage 1 只读；`DSO_AUTH_DEV_SOFTKEY=1`；
 - `DSO_ATECC_LOCK_ENABLE=0`；
-- **不执行本 Runbook 的 Lock 步骤。**
+- 实际占用槽 = **0**；Slot0/8/9 只做了规划，未写入任何密钥/数据；
+- **本阶段只做文档与规划：不写配置区、不写数据槽、不 Lock、不碰 OTP。**
+- 只有另建的生产构建 + 可牺牲备用片 + golden config 冻结后，才按 4.1–4.6
+  顺序执行；当前调试片永远不执行本 Runbook 的 Lock 步骤。
 
 ## 8. 参考
 
