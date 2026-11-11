@@ -1,5 +1,7 @@
 #include "dso_eth_upload.h"
 #include "dso_switch_cmd.h"
+#include "dso_auth_soft.h"
+#include "dso_config.h"
 #include "lwip.h"
 #include "ethernetif.h"
 #include "lwip/sockets.h"
@@ -39,16 +41,34 @@ static uint8_t      s_echo_hdr[4];
 static uint8_t      s_echo_hdr_idx = 0;
 static uint32_t     s_echo_count = 0;
 
-/* 发送全部字节（lwip_send 可能部分发送——窗口满时返回 < 请求数，必须循环发满） */
-static int echo_send_all(int fd, const uint8_t *data, int len)
+/* 发送全部字节（lwip_send 可能部分发送——窗口满时返回 < 请求数，必须循环发满）。
+ * Stage B 后 socket 是非阻塞的：EWOULDBLOCK 时短暂等待后重试，避免回包被截断。 */
+static int eth_send_all(int fd, const char *data, int len)
 {
     int off = 0;
+    uint32_t stalls = 0u;
     while (off < len) {
         int n = lwip_send(fd, &data[off], (size_t)(len - off), 0);
-        if (n <= 0) return -1;   /* n==0 无进展 → 中止，防死循环挂死 */
-        off += n;
+        if (n > 0) {
+            off += n;
+            stalls = 0u;
+            continue;
+        }
+        if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
+            if (++stalls > 1000u) {
+                return -1;   /* peer stopped reading; bound the stall */
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
+        return -1;   /* n==0 无进展 / 真错误 → 中止，防死循环挂死 */
     }
     return 0;
+}
+
+static int echo_send_all(int fd, const uint8_t *data, int len)
+{
+    return eth_send_all(fd, (const char *)data, len);
 }
 
 /* 行式命令字节处理（供回显状态机回退调用）。
@@ -78,8 +98,9 @@ void DSO_ETH_Upload_SendLine(const char *t)
 {
     if(s_cli<0||!t) return;
     if(xSemaphoreTake(s_mtx,pdMS_TO_TICKS(10))!=pdTRUE) return;
-    size_t n=strlen(t); lwip_send(s_cli,t,n,0);
-    if(n<2||t[n-2]!='\r'||t[n-1]!='\n') lwip_send(s_cli,"\r\n",2,0);
+    size_t n=strlen(t);
+    (void)eth_send_all(s_cli,t,(int)n);
+    if(n<2||t[n-2]!='\r'||t[n-1]!='\n') (void)eth_send_all(s_cli,"\r\n",2);
     xSemaphoreGive(s_mtx);
 }
 
@@ -138,11 +159,42 @@ void DSO_ETH_Upload_Task(void *pv)
     if(lwip_listen(s_srv,1)<0){printf("[ETH] listen fail errno=%d\r\n",errno);lwip_close(s_srv);s_srv=-1;goto idle;}
     printf("[ETH] listening :%d\r\n",ETH_UPLOAD_PORT);
 
+#if DSO_AUTH_DEV_SOFTKEY
+    /* 上线主动恢复：监听器就绪后，在 ETH_Up 任务上触发一次惰性 EEPROM
+     * License 恢复（与 atecc.get_license 同一栈/同一任务，不新增任务/堆）。
+     * 有持久化 License 时，模块帧首轮即可为 AUTHORIZED，而不是等平台查询。 */
+    {
+        DSO_AuthLicense lic;
+        (void)DSO_AuthSoft_GetLicense(&lic);
+        printf("[ETH] proactive license restore done\r\n");
+    }
+#endif
+
+    {
+        unsigned long nb = 1ul;
+        (void)lwip_ioctl(s_srv, FIONBIO, &nb);
+    }
+
     for(;;){
         cl=sizeof(c);
         r=lwip_accept(s_srv,(struct sockaddr*)&c,&cl);
-        if(r<0){static int acnt=0;if(++acnt%25==0)printf("[ETH] acc errno=%d #%d\r\n",errno,acnt);vTaskDelay(pdMS_TO_TICKS(200));continue;}
+        if(r<0){
+            if(errno==EWOULDBLOCK || errno==EAGAIN){
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            {
+                static int acnt=0;
+                if(++acnt%25==0)printf("[ETH] acc errno=%d #%d\r\n",errno,acnt);
+            }
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
         s_cli=r;
+        {
+            unsigned long nb = 1ul;
+            (void)lwip_ioctl(s_cli, FIONBIO, &nb);
+        }
         printf("[ETH] client connected\r\n");
         s_cmd_line_len = 0;
         s_echo_state = ETH_ECHO_IDLE;
@@ -152,7 +204,22 @@ void DSO_ETH_Upload_Task(void *pv)
         {
           char buf[2048]; int n;
           int echo_err = 0;
-          while(!echo_err && (n=lwip_recv(s_cli,buf,sizeof(buf),0))>0){
+          uint32_t last_rx = xTaskGetTickCount();
+          for(;;){
+            n=lwip_recv(s_cli,buf,sizeof(buf),MSG_DONTWAIT);
+            if(n==0) break;                 /* peer FIN */
+            if(n<0){
+                if(errno==EWOULDBLOCK || errno==EAGAIN){
+                    if((xTaskGetTickCount() - last_rx) > pdMS_TO_TICKS(60000u)){
+                        printf("[ETH] client idle timeout\r\n");
+                        break;
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                    continue;
+                }
+                break;                      /* reset / real error */
+            }
+            last_rx = xTaskGetTickCount();
             int i = 0;
             while(i < n){
               uint8_t b = (uint8_t)buf[i];
@@ -217,6 +284,7 @@ void DSO_ETH_Upload_Task(void *pv)
               ETH_LINE_BYTE(b);
               i++;
             }
+            if(echo_err) break;
           }
         }
         printf("[ETH] client disconnected\r\n");

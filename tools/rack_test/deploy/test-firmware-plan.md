@@ -1,10 +1,11 @@
 # 测试固件方案（让 5005 控制面可靠）
 
-> **已按 1+2+3 落地（2026-10-29）**：
+> **已按 1+2+3 落地（2026-10-29）；Stage B 已实现（2026-11-10）**：
 > - `User/dso/dso_config.h`：`DSO_RACK_TEST_BUILD = 1`
 > - `LWIP/Target/lwipopts.h`：`LWIP_RACK_TEST_POOLS = 1`（TCP PCB 8 / UDP PCB 4 / NETCONN 8）
 > - `User/main.c`：ETH_Up 优先级 4；关闭 `DSO_FmcTelemetry_Init()` 与 `DSO_ETH_UDP_RX_Init()`
-> - 未改监听器循环和 UART 波特率（4/5 留作 Stage B）。
+> - `User/dso/dso_eth_upload.c`：非阻塞 accept + 客户端 60s 空闲回收（Stage B）
+> - UART 波特率未改（仍是 Stage 5 的测试构建决策）。
 > 本机无 Keil，未编译；请按下面“构建与烧录”执行。
 
 ## 目的

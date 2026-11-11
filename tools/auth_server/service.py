@@ -105,8 +105,11 @@ class AuthService:
     # ---- 2. challenge ----------------------------------------------------
     def issue_challenge(self, sid: str, dev: str) -> str:
         sess = self._session(sid)
-        if self.store.get_device(dev) is None:
+        rec = self.store.get_device(dev)
+        if rec is None:
             raise AuthError("device is not registered", "device_unknown")
+        if rec.get("retired"):
+            raise AuthError("device is retired", "device_retired")
         now_off = self._now_off()
         self.store.expire_challenges(now_off)
         if self.store.count_open(dev, now_off) >= MAX_OPEN_CHALLENGES:
@@ -132,6 +135,8 @@ class AuthService:
         rec = self.store.get_device(dev)
         if rec is None:
             raise AuthError("device is not registered", "device_unknown")
+        if rec.get("retired"):
+            raise AuthError("device is retired", "device_retired")
         if pubkey_hex is not None and pubkey_hex.lower() != rec["pubkey"]:
             raise AuthError("device public key does not match enrollment", "pubkey_mismatch")
         if int(self_verify) != 1:
@@ -157,6 +162,8 @@ class AuthService:
         rec = self.store.get_device(dev)
         if rec is None:
             raise AuthError("device is not registered", "device_unknown")
+        if rec.get("retired"):
+            raise AuthError("device is retired", "device_retired")
         if rec.get("capability") != "provisioned" and (perms & proto.PERM_FPGA):
             raise AuthError("device is identity_only: FPGA permission refused", "capability")
         now_off = self._now_off()
@@ -301,8 +308,13 @@ def _cmd_add_user(args) -> int:
 
 def _cmd_register(args) -> int:
     _svc, store, _ca = _service()
-    store.register_device(args.device, args.pubkey, args.kid, args.capability,
-                          host=args.host, port=args.port)
+    try:
+        store.register_device(args.device, args.pubkey, args.kid,
+                              args.capability,
+                              host=args.host, port=args.port)
+    except ValueError as exc:
+        print("register refused:", exc)
+        return 1
     print("device registered:", args.device, args.capability)
     if args.host:
         print("  command endpoint: %s:%d" % (args.host, args.port))
@@ -446,6 +458,18 @@ def _cmd_revoke(args) -> int:
     print("device revoked: %s (%d record(s) marked)" % (args.device, n))
     print("note: the device keeps its cached license until it expires; the")
     print("      enforcement is that NO new license will be issued for it.")
+    return 0
+
+
+def _cmd_retire(args) -> int:
+    _svc, store, _ca = _service()
+    try:
+        n = store.retire_device(args.device)
+    except RuntimeError as exc:
+        print("retire failed:", exc)
+        return 1
+    print("device retired:", args.device, "(%d record(s) revoked)" % n)
+    print("note: the record is kept for audit; new bindings/licenses are refused.")
     return 0
 
 
@@ -676,6 +700,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--jti", default=None)
     g.add_argument("--device", default=None)
     p.set_defaults(func=_cmd_revoke)
+
+    p = sub.add_parser("retire", help="retire a device (no new bindings/licenses)")
+    p.add_argument("--device", required=True)
+    p.set_defaults(func=_cmd_retire)
 
     p = sub.add_parser("license",
                        help="read-only: show the license the device holds")

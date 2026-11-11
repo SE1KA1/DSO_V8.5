@@ -25,7 +25,7 @@ def _default_state() -> dict:
         "version": SCHEMA_VERSION,
         "seq": 0,
         "users": {},        # user -> {salt, hash, iter}
-        "devices": {},      # device_id -> {pubkey, kid, capability, registered_at}
+        "devices": {},      # device_id -> {pubkey, kid, capability, registered_at, retired?}
         "bindings": [],     # {user, dev, nb, na, revoked}
         "challenges": {},   # digest_hex -> {dev, user, session, expires}
         "licenses": {},     # jti -> {lic, user, dev, na, revoked}
@@ -153,6 +153,8 @@ class Store:
         if not overwrite and dev in self.data["devices"]:
             raise ValueError("device already registered")
         rec = self.data["devices"].get(dev, {})
+        if rec.get("retired"):
+            raise ValueError("device is retired")
         rec.update({
             "pubkey": pubkey_hex.lower(),
             "kid": kid,
@@ -174,6 +176,24 @@ class Store:
     def list_bindings(self) -> list:
         return list(self.data["bindings"])
 
+    def retire_device(self, dev: str) -> int:
+        """Mark a device retired and revoke its bindings/licenses.
+
+        Retired is a one-way administrative state for this store: it is kept
+        for audit and cannot be re-bound or issued a new license. The record
+        itself is not deleted.
+        @return number of binding/license records changed.
+        """
+        rec = self.data["devices"].get(dev)
+        if rec is None:
+            raise RuntimeError("unknown device")
+        n = self.revoke_device(dev)
+        if not rec.get("retired"):
+            rec["retired"] = True
+            rec["retired_at"] = int(time.time())
+            self.save()
+        return n
+
     def set_capability(self, dev: str, capability: str) -> None:
         rec = self.data["devices"].get(dev)
         if rec is None:
@@ -189,6 +209,9 @@ class Store:
         An "active" binding is one that is not revoked and whose end is still in
         the future relative to the new binding's start. Expired ones never block.
         """
+        rec = self.data["devices"].get(dev)
+        if rec is not None and rec.get("retired"):
+            raise ValueError("device is retired")
         active = [b for b in self.data["bindings"]
                   if b["user"] == user and b["dev"] == dev
                   and not b["revoked"] and b["na"] >= nb]

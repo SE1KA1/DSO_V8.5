@@ -58,6 +58,9 @@ python -m tools.auth_server.service renew --host 192.168.100.50 --user stu001
 # 12) 吊销：单张 License 或整台设备（之后不再签发）
 python -m tools.auth_server.service revoke --jti <jti>
 python -m tools.auth_server.service revoke --device Eep21025E269FA2E
+
+# 退役旧设备（不可再绑定/签发新 License；保留审计记录）
+python -m tools.auth_server.service retire --device Eep21025E269FA2E
 ```
 
 > `dso_auth_ca.h` 是**生成文件**：本机 CA 换掉后必须重新生成，否则设备侧会拒绝所有 License。
@@ -129,6 +132,10 @@ curl -s -X POST http://127.0.0.1:8080/api/authorize \
   -d "{\"sid\":\"$SID\",\"device\":\"Eep21025E269FA2E\"}"
 
 # 设备当前持有什么
+# 管理端退役设备（X-Admin-Token）
+# curl -s -X POST -H "X-Admin-Token: $ADMIN_TOKEN" \
+#   http://127.0.0.1:8080/api/admin/device/Eep21025E269FA2E/retire
+
 curl -s http://127.0.0.1:8080/api/device/Eep21025E269FA2E/license \
   -H "X-Session: $SID"
 ```

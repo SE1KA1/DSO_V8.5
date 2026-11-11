@@ -3116,6 +3116,232 @@ int DSO_Atecc608b_ProvisionSlot0(const uint8_t priv[32], const uint8_t pub_expec
     return (memcmp(pub, pub_expect, 64u) == 0) ? 0 : DSO_ATECC_ERR_VERIFY;
 }
 
+#if DSO_ATECC_LOCK_ENABLE
+/* 生产专用：配置比对。Config lock 要求 128 字节完全一致；Data lock 时
+ * 0x56..0x59 会被 Config/Data 锁状态改变，比较时跳过这四个字节。 */
+static int atecc_lock_cfg_match(const uint8_t cfg[128],
+                                const uint8_t golden[128], uint8_t mode)
+{
+    uint16_t i;
+    if (golden == NULL) {
+        return 0;
+    }
+    for (i = 0u; i < 128u; i++) {
+        if (mode == ATECC_LOCK_MODE_DATA &&
+            (i == 0x56u || i == 0x57u || i == 0x58u || i == 0x59u)) {
+            continue;
+        }
+        if (cfg[i] != golden[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+#endif /* DSO_ATECC_LOCK_ENABLE */
+
+int DSO_Atecc608b_LockZone(uint8_t mode, const uint8_t golden_cfg[128],
+                           const uint8_t pub_expect[64])
+{
+#if !DSO_ATECC_LOCK_ENABLE
+    (void)mode;
+    (void)golden_cfg;
+    (void)pub_expect;
+    DebugUartLock();
+    printf("[ATECC-L] REFUSE: DSO_ATECC_LOCK_ENABLE=0 (production-only)\r\n");
+    DebugUartUnlock();
+    return DSO_ATECC_ERR_EXEC;
+#else
+    uint8_t cfg[128];
+    uint8_t rev[4];
+    uint8_t pub[64];
+    uint8_t blk;
+    int rc;
+
+    if ((mode != ATECC_LOCK_MODE_CONFIG && mode != ATECC_LOCK_MODE_DATA) ||
+        golden_cfg == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    if (mode == ATECC_LOCK_MODE_DATA && pub_expect == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    if (atecc_prov_target_ok() == 0) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    rc = DSO_Atecc608b_InfoRevision(rev);
+    if (rc != 0 || rev[2] != 0x60u) {
+        DebugUartLock();
+        printf("[ATECC-L] REFUSE: Info rc=%d rev=%02X%02X%02X%02X\r\n",
+               rc, (unsigned)rev[0], (unsigned)rev[1],
+               (unsigned)rev[2], (unsigned)rev[3]);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    for (blk = 0u; blk < 4u; blk++) {
+        if (DSO_Atecc608b_ReadConfig32(blk, &cfg[blk * 32u]) != 0) {
+            DebugUartLock();
+            printf("[ATECC-L] REFUSE: config read failed at blk=%u\r\n",
+                   (unsigned)blk);
+            DebugUartUnlock();
+            return DSO_ATECC_ERR_IO;
+        }
+    }
+    if (atecc_lock_cfg_match(cfg, golden_cfg, mode) == 0) {
+        DebugUartLock();
+        printf("[ATECC-L] REFUSE: config mismatch vs golden (mode=0x%02X)\r\n",
+               (unsigned)mode);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_VERIFY;
+    }
+    if (mode == ATECC_LOCK_MODE_CONFIG) {
+        if (cfg[0x56] != 0x55u || cfg[0x57] != 0x55u) {
+            DebugUartLock();
+            printf("[ATECC-L] REFUSE: Config lock needs 0x56/0x57=55, got %02X/%02X\r\n",
+                   (unsigned)cfg[0x56], (unsigned)cfg[0x57]);
+            DebugUartUnlock();
+            return DSO_ATECC_ERR_EXEC;
+        }
+    } else {
+        if (cfg[0x57] != 0x00u || cfg[0x56] != 0x55u) {
+            DebugUartLock();
+            printf("[ATECC-L] REFUSE: Data lock needs cfg=00/data=55, got %02X/%02X\r\n",
+                   (unsigned)cfg[0x57], (unsigned)cfg[0x56]);
+            DebugUartUnlock();
+            return DSO_ATECC_ERR_EXEC;
+        }
+        for (blk = 0u; blk < 64u; blk++) {
+            pub[blk] = 0u;
+        }
+        rc = DSO_Atecc608b_GetPubKey64(DSO_ATECC_AUTH_SLOT, pub);
+        if (rc != 0 || memcmp(pub, pub_expect, 64u) != 0) {
+            DebugUartLock();
+            printf("[ATECC-L] REFUSE: Slot0 pubkey mismatch/unreadable rc=%d st=0x%02X\r\n",
+                   rc, (unsigned)DSO_Atecc608b_LastStatus());
+            DebugUartUnlock();
+            return (rc != 0) ? rc : DSO_ATECC_ERR_VERIFY;
+        }
+    }
+
+    DebugUartLock();
+    printf("[ATECC-L] WARNING: IRREVERSIBLE Lock mode=0x%02X; no retry after this point\r\n",
+           (unsigned)mode);
+    DebugUartUnlock();
+    rc = DSO_Atecc608b_Exec(ATECC_OP_LOCK, mode, 0x0000u,
+                            NULL, 0u, NULL, 0u);
+    DebugUartLock();
+    printf("[ATECC-L] Lock rc=%d st=0x%02X\r\n",
+           rc, (unsigned)DSO_Atecc608b_LastStatus());
+    DebugUartUnlock();
+    if (rc != 0) {
+        return rc;
+    }
+
+    for (blk = 0u; blk < 4u; blk++) {
+        if (DSO_Atecc608b_ReadConfig32(blk, &cfg[blk * 32u]) != 0) {
+            return DSO_ATECC_ERR_IO;
+        }
+    }
+    if (mode == ATECC_LOCK_MODE_CONFIG) {
+        if (cfg[0x57] != 0x00u || cfg[0x56] != 0x55u) {
+            DebugUartLock();
+            printf("[ATECC-L] VERIFY FAIL: Config lock bytes 0x57/0x56=%02X/%02X\r\n",
+                   (unsigned)cfg[0x57], (unsigned)cfg[0x56]);
+            DebugUartUnlock();
+            return DSO_ATECC_ERR_VERIFY;
+        }
+    } else {
+        if (cfg[0x57] != 0x00u || cfg[0x56] != 0x00u) {
+            DebugUartLock();
+            printf("[ATECC-L] VERIFY FAIL: Data lock bytes 0x57/0x56=%02X/%02X\r\n",
+                   (unsigned)cfg[0x57], (unsigned)cfg[0x56]);
+            DebugUartUnlock();
+            return DSO_ATECC_ERR_VERIFY;
+        }
+    }
+    DebugUartLock();
+    printf("[ATECC-L] VERIFIED: mode=0x%02X locked; no rollback possible\r\n",
+           (unsigned)mode);
+    DebugUartUnlock();
+    return 0;
+#endif
+}
+
+int DSO_Atecc608b_ProvisionSlot0Locked(const uint8_t priv[32],
+                                       const uint8_t pub_expect[64])
+{
+#if !DSO_ATECC_LOCK_ENABLE
+    (void)priv;
+    (void)pub_expect;
+    DebugUartLock();
+    printf("[ATECC-L] REFUSE: DSO_ATECC_LOCK_ENABLE=0 (production-only)\r\n");
+    DebugUartUnlock();
+    return DSO_ATECC_ERR_EXEC;
+#else
+    uint8_t cfg[128];
+    uint8_t rev[4];
+    uint8_t pub[64];
+    uint8_t blk;
+    int rc;
+
+    if (priv == NULL || pub_expect == NULL) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    if (atecc_prov_target_ok() == 0) {
+        return DSO_ATECC_ERR_PARAM;
+    }
+    rc = DSO_Atecc608b_InfoRevision(rev);
+    if (rc != 0 || rev[2] != 0x60u) {
+        return DSO_ATECC_ERR_EXEC;
+    }
+    for (blk = 0u; blk < 4u; blk++) {
+        if (DSO_Atecc608b_ReadConfig32(blk, &cfg[blk * 32u]) != 0) {
+            return DSO_ATECC_ERR_IO;
+        }
+    }
+    if (cfg[0x57] != 0x00u || cfg[0x56] != 0x55u) {
+        DebugUartLock();
+        printf("[ATECC-L] REFUSE: Slot0 write needs Config locked/Data unlocked, got %02X/%02X\r\n",
+               (unsigned)cfg[0x57], (unsigned)cfg[0x56]);
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    if ((cfg[0x58] & 0x01u) != 0u) {
+        DebugUartLock();
+        printf("[ATECC-L] REFUSE: Slot0 is slot-locked\r\n");
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    if (atecc_find_data_zone_mode() == 0u) {
+        DebugUartLock();
+        printf("[ATECC-L] REFUSE: data-zone access not available\r\n");
+        DebugUartUnlock();
+        return DSO_ATECC_ERR_EXEC;
+    }
+    rc = atecc_write_slot32(DSO_ATECC_AUTH_SLOT, priv);
+    if (rc != 0) {
+        DebugUartLock();
+        printf("[ATECC-L] Slot0 write refused rc=%d st=0x%02X\r\n",
+               rc, (unsigned)DSO_Atecc608b_LastStatus());
+        DebugUartUnlock();
+        return rc;
+    }
+    for (blk = 0u; blk < 64u; blk++) {
+        pub[blk] = 0u;
+    }
+    rc = DSO_Atecc608b_GetPubKey64(DSO_ATECC_AUTH_SLOT, pub);
+    if (rc != 0 || memcmp(pub, pub_expect, 64u) != 0) {
+        DebugUartLock();
+        printf("[ATECC-L] Slot0 pubkey mismatch rc=%d st=0x%02X\r\n",
+               rc, (unsigned)DSO_Atecc608b_LastStatus());
+        DebugUartUnlock();
+        return (rc != 0) ? rc : DSO_ATECC_ERR_VERIFY;
+    }
+    DebugUartLock();
+    printf("[ATECC-L] Slot0 provisioned/verified; Data zone still unlocked\r\n");
+    DebugUartUnlock();
+    return 0;
+#endif
+}
+
 static void atecc_prov_task(void *pv)
 {
     uint8_t i;
@@ -3218,7 +3444,8 @@ void DSO_Atecc608b_Init(void)
  *
  * 安全边界（不可协商）：
  *   - 只写配置区 **word 7**（字节 0x1C-0x1F）里的 0x1E/0x1F 两个字节；
- *   - **不发送 Lock（0x17）**、**不碰 OTP 区**（本文件不存在 0x17 与 OTP 写路径）；
+ *   - **本实验路径不发送 Lock（0x17）**、**不碰 OTP 区**；生产 Lock 原语单独存在，
+ *     由 DSO_ATECC_LOCK_ENABLE 硬护栏（默认 0）控制，未接入任何自动任务；
  *   - 写前用 4 字节只读探针验址；写后整块回读逐字节比对；任何异常即停、不重试。
  * ======================================================================== */
 

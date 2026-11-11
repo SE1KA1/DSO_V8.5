@@ -102,6 +102,29 @@ class CliContract(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("no active", out)
 
+    def test_retire_blocks_new_bind_and_renew(self) -> None:
+        self.assertEqual(self.cli("flow", "--host", "127.0.0.1",
+                                  "--port", str(self.port),
+                                  "--user", USER, "--password", PWD)[0], 0)
+        rc, out = self.cli("retire", "--device", DEV_ID)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("device retired", out)
+
+        rc, out = self.cli("bind", USER, DEV_ID, "--days", "10", "--force")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("retired", out)
+
+        rc, out = self.cli("renew", "--host", "127.0.0.1",
+                           "--port", str(self.port),
+                           "--user", USER, "--password", PWD)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("retired", out)
+
+    def test_retire_unknown_device(self) -> None:
+        rc, out = self.cli("retire", "--device", "Eep9999999999999")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("unknown device", out)
+
     def test_negtest_all_pass(self) -> None:
         rc, out = self.cli("negtest", "--host", "127.0.0.1", "--port", str(self.port),
                            "--user", USER, "--password", PWD)

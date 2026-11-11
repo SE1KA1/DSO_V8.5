@@ -180,6 +180,15 @@ extern "C" {
  */
 #define DSO_ATECC_PROV_GENKEY      0u
 
+/* ---- 生产专用：不可逆 Lock(0x17) 护栏 ----
+ * 默认全部 0：本仓库不会自动 Lock，LockZone/ProvisionSlot0Locked 直接拒绝。
+ * 只有专用生产固件才可置 1；置 1 后也**没有**开机自动任务/串口入口，
+ * 必须由受控的生产构建显式调用，并且先完成备用片演练。
+ * LockConfig 后配置区只读；LockData 后数据区/OTP 只读；无软件回滚。 */
+#define DSO_ATECC_LOCK_ENABLE      0u
+/** 预留给生产一次性任务；本仓库不创建自动 Lock 任务。 */
+#define DSO_ATECC_LOCK_ONESHOT     0u
+
 /* ---- 可逆实验：SlotConfig[5] 0x8F8F -> 0x0000（**唯一一次的配置区写**，DEV ONLY）----
  * 目的：分离"数据区 0x0F 是槽策略导致"还是"配置区未锁定导致"。步骤：
  *   1) 只读验址：Read(0x02, P1=0x00, P2=0x0007) 必须回 8F 8F 8F 8F（证明 P2 是**字号**）；
@@ -283,6 +292,7 @@ void DSO_Atecc608b_Init(void);
 
 /* ---- 命令 opcode 与模式（ATECC608 定义；Mode/Param2 字节序按 CryptoAuthLib 惯例） ---- */
 #define ATECC_OP_WRITE     0x12u   /* 只由 Stage 2 预置路径使用（DSO_Atecc608b_ProvisionSlot0）*/
+#define ATECC_OP_LOCK     0x17u   /* 生产专用；Mode 0x80=Config，0x81=Data+OTP；不可逆 */
 #define ATECC_OP_GENKEY    0x40u   /* Mode 0x04=在槽内新建 ECC 私钥，返回 64B 公钥 */
 #define ATECC_OP_SHA       0x47u   /* 预留（SHA/HMAC，Mode 区分） */
 #define ATECC_OP_ECDH      0x43u   /* 预留 */
@@ -290,6 +300,8 @@ void DSO_Atecc608b_Init(void);
 #define ATECC_SIGN_MODE_DIGEST      0x80u  /* 对 TempKey 里的摘要用槽内私钥签名 */
 #define ATECC_VERIFY_MODE_STORED    0x00u  /* 用槽内公钥验签 */
 #define ATECC_GENKEY_MODE_NEW_ECC   0x04u  /* 新建 ECC 私钥（Mode 0x00=只取公钥） */
+#define ATECC_LOCK_MODE_CONFIG      0x80u  /* Lock Config zone（不可逆） */
+#define ATECC_LOCK_MODE_DATA        0x81u  /* Lock Data + OTP zone（不可逆） */
 
 /** 设备证明用的私钥槽（文档：Slot0 = 设备 ECC P256 根私钥，Sign-only） */
 #define DSO_ATECC_AUTH_SLOT         0u
@@ -350,6 +362,24 @@ int DSO_Atecc608b_ProvisionSlot0(const uint8_t priv[32], const uint8_t pub_expec
 
 /** 创建一次性预置任务（**1024 字栈**；受 DSO_ATECC_PROVISION_ONESHOT 控制，默认不创建）。 */
 void DSO_Atecc608b_Provision_Init(void);
+
+/**
+ * 生产专用：Lock Config(0x80) 或 Lock Data+OTP(0x81)。**不可逆。**
+ * 默认 DSO_ATECC_LOCK_ENABLE=0 时直接拒绝；即使置 1 也只在显式调用时执行。
+ * 前置：probe 目标已钉死、Info rev[2]==0x60、配置与 golden_cfg 一致；
+ *      Config 锁前要求 0x56/0x57=0x55；Data 锁前要求 0x57=0x00、0x56=0x55，
+ *      并（若给出 pub_expect）核对 Slot0 公钥。
+ * @return 0=锁定且回读锁字节符合预期；<0=拒绝/失败；失败后不重试、不继续下一把锁。
+ */
+int DSO_Atecc608b_LockZone(uint8_t mode, const uint8_t golden_cfg[128],
+                           const uint8_t pub_expect[64]);
+
+/**
+ * 生产专用：配置区已锁（0x57==0x00）、数据区未锁（0x56==0x55）时写 Slot0。
+ * 与 ProvisionSlot0 的区别是允许 Config 已锁；写后读公钥比对。默认锁护栏为 0 时拒绝。
+ */
+int DSO_Atecc608b_ProvisionSlot0Locked(const uint8_t priv[32],
+                                       const uint8_t pub_expect[64]);
 
 /** 创建"SlotConfig[5] -> 0x0000"可逆实验任务（**1024 字栈**；受 DSO_ATECC_CFG5_ONESHOT 控制）。
  *  只写配置区 word 7（字节 0x1C-0x1F）里的 0x1E/0x1F 两个字节；不 Lock、不碰 OTP。 */

@@ -325,6 +325,11 @@ class AuthHandler(BaseHTTPRequestHandler):
             self._need(method, "POST")
             self._post_admin_clear_license(m.group(1))
             return
+        m = re.fullmatch(r"/api/admin/device/([^/]+)/retire", path)
+        if m:
+            self._need(method, "POST")
+            self._post_admin_retire(m.group(1))
+            return
 
         if self._serve_static(path):
             return
@@ -474,6 +479,20 @@ class AuthHandler(BaseHTTPRequestHandler):
                         peer=self.client_address[0])
         self._send_json(200, {"ok": True, "device": dev})
 
+    def _post_admin_retire(self, dev: str) -> None:
+        self._admin()
+        if not DEVICE_RE.match(dev):
+            raise ApiError(400, "bad_device", "device must be 16 alphanumerics")
+        ctx = self.ctx
+        try:
+            revoked = ctx.store.retire_device(dev)
+        except RuntimeError:
+            raise ApiError(404, "device_unknown", "device is not registered") from None
+        ctx.audit.write("admin_device_retired", device=dev,
+                        revoked=revoked, peer=self.client_address[0])
+        self._send_json(200, {"ok": True, "device": dev,
+                              "retired": True, "revoked": revoked})
+
     def _require_session_or_admin(self) -> str | None:
         """@return the session's user name, or None for an admin-token caller."""
         token = self.headers.get("X-Admin-Token")
@@ -555,8 +574,11 @@ class AuthHandler(BaseHTTPRequestHandler):
         with ctx.svc_lock:
             if not ctx.store.has_user(user):
                 raise ApiError(404, "user_unknown", "unknown user")
-            if ctx.store.get_device(dev) is None:
+            rec = ctx.store.get_device(dev)
+            if rec is None:
                 raise ApiError(404, "device_unknown", "unknown device")
+            if rec.get("retired"):
+                raise ApiError(409, "device_retired", "device is retired")
             now = ctx.svc._now_off()
             try:
                 ctx.store.add_binding(user, dev, now, now + days * 86400,
