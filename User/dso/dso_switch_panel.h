@@ -21,6 +21,9 @@ extern "C" {
 #define SW_TOTAL        (SW_DIP10_COUNT + SW_DIP4_COUNT)
 #define SW_LED_COUNT    3
 
+/** B10 在硬件上悬空（无 mux 线），位图 bit9 恒 0，写入被忽略。 */
+#define SW_IDX_UNUSED   9u
+
 /** 初始化开关/LED 内存状态。 */
 void DSO_Switch_Init(void);
 

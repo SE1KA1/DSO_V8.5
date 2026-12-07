@@ -60,6 +60,16 @@ extern "C" {
 void DSO_Ina226_Init(void);
 
 /**
+ * 运行时调整告警阈值（单位 mA；传 -1 表示该项不变）。
+ * 只改 RAM 里的分级阈值，不持久化、不改芯片 ALERT 限值寄存器。
+ * 主要用于台架验证：`{"cmd":"ina.thr","params":{"warn_ma":5},"seq":1}`。
+ */
+void DSO_Ina226_SetLevelsMa(int warn_ma, int alert_ma, int emerg_ma);
+
+/** 读回当前生效的分级阈值（mA）。 */
+void DSO_Ina226_GetLevelsMa(int *warn_ma, int *alert_ma, int *emerg_ma);
+
+/**
  * 电源正常（未过流且最近样本有效）。过流→0，用于 LED2(POWER) 熄灭。
  * 无数据/读失败时返回 1（避免误灭）。
  */

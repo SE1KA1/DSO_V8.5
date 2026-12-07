@@ -181,17 +181,24 @@ static int sw_cmd_handle_locked(const char *line, char *reply, size_t reply_sz,
     if (strcmp(cmd, "set_sw") == 0) {
         const char *result = "ok";
         const char *error  = "";
+        uint16_t bitmap;
         if (!json_get_int(line, "sw", &sw) || !json_get_int(line, "on", &on) ||
             sw < 0 || sw >= SW_TOTAL || (on != 0 && on != 1)) {
             result = "error";
             error  = "bad_param";
+        } else if ((uint16_t)sw == SW_IDX_UNUSED) {
+            /* B10 悬空无硬件线：显式报错，避免后端以为已生效 */
+            result = "error";
+            error  = "unused_switch";
         } else {
             DSO_Switch_Set(sw, on);
         }
+        bitmap = DSO_Switch_GetBitmap();
         snprintf(reply, reply_sz,
                  "{\"ver\":\"0.9\",\"type\":\"ack\",\"seq\":%d,"
-                 "\"cmd\":\"set_sw\",\"result\":\"%s\",\"error\":\"%s\"}",
-                 seq, result, error);
+                 "\"cmd\":\"set_sw\",\"result\":\"%s\",\"error\":\"%s\","
+                 "\"data\":{\"sw\":%u}}",
+                 seq, result, error, (unsigned)bitmap);
         return 1;
     }
 
@@ -236,6 +243,35 @@ static int sw_cmd_handle_locked(const char *line, char *reply, size_t reply_sz,
                  (unsigned)DSO_Sht40_IsValid(),
                  (unsigned)eth_l, (unsigned)usb_a,
                  (unsigned)DSO_Switch_BuzzerMute());
+        return 1;
+    }
+
+    /* 台架：查询/调整 U10 分级阈值（mA，RAM 生效、不持久化）。
+     * {"cmd":"ina.thr","params":{},"seq":1}                      → 查询
+     * {"cmd":"ina.thr","params":{"warn_ma":5},"seq":1}           → 只改预警线 */
+    if (strcmp(cmd, "ina.thr") == 0) {
+        int w = -1;
+        int a = -1;
+        int e = -1;
+        int cw = 0;
+        int ca = 0;
+        int ce = 0;
+
+        (void)json_get_int(line, "warn_ma", &w);
+        (void)json_get_int(line, "alert_ma", &a);
+        (void)json_get_int(line, "emerg_ma", &e);
+        if (w >= 0 || a >= 0 || e >= 0) {
+            DSO_Ina226_SetLevelsMa(w, a, e);
+        }
+        DSO_Ina226_GetLevelsMa(&cw, &ca, &ce);
+        snprintf(reply, reply_sz,
+                 "{\"ver\":\"0.9\",\"type\":\"ack\",\"seq\":%d,"
+                 "\"cmd\":\"ina.thr\",\"result\":\"ok\",\"error\":\"\","
+                 "\"data\":{\"warn_ma\":%d,\"alert_ma\":%d,\"emerg_ma\":%d,"
+                 "\"cur_ma\":%ld,\"level\":%u}}",
+                 seq, cw, ca, ce,
+                 (long)DSO_Ina226_GetCurMa(),
+                 (unsigned)DSO_Ina226_GetLevel());
         return 1;
     }
 

@@ -430,23 +430,26 @@ def _pcal(cfg, stats: dict) -> List[CheckResult]:
         measured={"sw": sw}, thresholds={"range": [0, 16383], "bit9": 0},
         source=["User/dso/dso_module_upload.c:381-392",
                 "User/dso/dso_switch_panel.c:148-163"])]
-    eth_ok = int(last.get("eth_link", 0)) == ((yds >> 3) & 1)
+    eth_ok = int(last.get("eth_link", 0)) in (0, 1)
     usb_ok = int(last.get("usb_active", 0)) == ((yds >> 4) & 1)
+    hb_ok = "hb_tick" not in last or int(last.get("hb_tick", 0)) >= 0
     out.append(CheckResult(
         "PCI-02", "pcal6524", "yds range and derived bits",
-        PASS if 0 <= yds <= 31 and eth_ok and usb_ok else FAIL,
+        PASS if 0 <= yds <= 31 and eth_ok and usb_ok and hb_ok else FAIL,
         measured={"yds": yds, "eth_link": last.get("eth_link"),
-                  "usb_active": last.get("usb_active")},
-        thresholds={"eth_link": "(yds>>3)&1", "usb_active": "(yds>>4)&1"},
-        detail="eth_link is the temperature-alarm bit (known mislabel)",
-        source=["User/dso/dso_module_upload.c:386-391"]))
-    steady_ok = bool(yds & 0x02) and bool(yds & 0x04) and not (yds & 0x01) and not (yds & 0x08)
+                  "usb_active": last.get("usb_active"),
+                  "hb_tick": last.get("hb_tick")},
+        thresholds={"eth_link": "0|1 (real netif)", "usb_active": "(yds>>4)&1"},
+        detail="eth_link is the real netif link since 2026-11-24",
+        source=["User/dso/dso_module_upload.c:385-400"]))
+    # 2026-11-24 mapping: bit1=temp-ok, bit2=current-ok, bit3=heartbeat.
+    steady_ok = bool(yds & 0x02) and bool(yds & 0x04) and not (yds & 0x01)
     out.append(CheckResult(
         "PCI-03", "pcal6524", "steady-state LEDs (YDS2/YDS3 on)",
         PASS if steady_ok else WARN,
-        measured={"yds": yds}, thresholds={"bits": "0b00110 (+bit4 if USB)"},
-        detail="YDS1/4 may blink only under alarm; no stimulus available",
-        source=["User/dso/dso_module_upload.c:123-168"]))
+        measured={"yds": yds}, thresholds={"bits": "0b00110 (bit3 heartbeat may blink)"},
+        detail="YDS1 blinks only under alarm; YDS4 is the 1 Hz heartbeat",
+        source=["User/dso/dso_module_upload.c:123-175"]))
     return out
 
 
@@ -560,10 +563,13 @@ def switch_checks(cfg, sweep: dict) -> List[CheckResult]:
         source=["User/dso/dso_switch_cmd.c:171-177"]))
     nine = sweep.get("idx9") or {}
     out.append(CheckResult(
-        "PCI-06", "pcal6524", "B10 (idx 9) ack ok but no-op",
-        PASS if nine.get("ack_ok") and not nine.get("bit_changed") else FAIL,
-        measured=nine, thresholds={"ack": "ok", "bit_changed": False},
-        source=["User/dso/dso_switch_panel.c:140-158"]))
+        "PCI-06", "pcal6524", "B10 (idx 9) rejected as unused_switch",
+        PASS if (nine.get("rejected")
+                 and nine.get("error") == "unused_switch"
+                 and not nine.get("bit_changed")) else FAIL,
+        measured=nine, thresholds={"error": "unused_switch",
+                                   "bit_changed": False},
+        source=["User/dso/dso_switch_cmd.c:181-203"]))
     restored = bool(sweep.get("restored"))
     out.append(CheckResult(
         "PCI-07", "pcal6524", "baseline switch bitmap restored",

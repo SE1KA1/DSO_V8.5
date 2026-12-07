@@ -597,6 +597,8 @@ int main(void)
 #if !DSO_RACK_TEST_BUILD
     DSO_ETH_UDP_RX_Init();
 #endif
+    /* Appendix C: DSOW waveform stream on TCP 5016 */
+    DSO_ETH_WaveStream_Init();
 
 #if FMC16_ENABLE
     /* FMC16 云桥服务任务：1ms 轮询 FMC 总线、解析协议包、维护链路 */

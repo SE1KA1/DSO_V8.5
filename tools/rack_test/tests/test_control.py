@@ -53,10 +53,11 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((again >> 3) & 1, 0)
         self.assertEqual((again ^ before) & ~0x200, 0)
 
-    def test_index_nine_is_noop(self):
+    def test_index_nine_is_rejected(self):
         before = int(self.control.get_switch()["sw"])
         ack = self.control.set_sw(9, 1)
-        self.assertEqual(ack["result"], "ok")
+        self.assertEqual(ack["result"], "error")
+        self.assertEqual(ack["error"], "unused_switch")
         after = int(self.control.get_switch()["sw"])
         self.assertEqual(before, after)
 

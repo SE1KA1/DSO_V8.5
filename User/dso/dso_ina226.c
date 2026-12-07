@@ -36,6 +36,14 @@ static uint8_t s_normal_count = 0;         /* 连续正常周期（软件锁存�
 static uint8_t s_reported_first_ok = 0;
 static uint8_t s_reported_over = 0;        /* 状态翻转诊断防刷屏 */
 
+/* 运行时分级阈值（分流 LSB）。默认取头文件宏；可用 DSO_Ina226_SetLevelsMa()
+ * 按 mA 调整（不持久化），方便台架验证而无需反复重编。 */
+static volatile int32_t s_warn_lsb  = (int32_t)DSO_INA226_WARN_LSB;
+static volatile int32_t s_alert_lsb = (int32_t)DSO_INA226_ALERT_LSB;
+static volatile int32_t s_emerg_lsb = (int32_t)DSO_INA226_EMERG_LSB;
+static volatile uint8_t s_level_inited = 0;
+static volatile uint8_t s_last_level = 0;
+
 /* ---- 16 位寄存器读写（复用 raw 原语；锁由调用方管理） ---- */
 
 static int ina226_wreg16(uint8_t reg, uint16_t val)
@@ -118,12 +126,12 @@ static void ina226_measure_once(void)
     /* 分级判警（纯分流阈值，四级）；AFF 只作"曾触发"参考不强制等级
      * （芯片锁存可能残留，真实等级一律按当前分流值定）。
      * 恢复需连续 3 周期正常（软件锁存防抖）。 */
-    alarm = (aff != 0u) || (mag > (int32_t)DSO_INA226_ALERT_LSB);
-    if (mag > (int32_t)DSO_INA226_EMERG_LSB) {
+    alarm = (aff != 0u) || (mag > s_alert_lsb);
+    if (mag > s_emerg_lsb) {
         s_level = 3u;
-    } else if (mag > (int32_t)DSO_INA226_ALERT_LSB) {
+    } else if (mag > s_alert_lsb) {
         s_level = 2u;
-    } else if (mag > (int32_t)DSO_INA226_WARN_LSB) {
+    } else if (mag > s_warn_lsb) {
         s_level = 1u;
     } else {
         s_level = 0u;
@@ -131,10 +139,27 @@ static void ina226_measure_once(void)
     if (alarm) {
         s_power_ok = 0u;
         s_normal_count = 0u;
-    } else if (mag <= (int32_t)DSO_INA226_RESTORE_LSB) {
+    } else if (mag <= (s_alert_lsb * 4 / 5)) {
         if (++s_normal_count >= 3u) {
             s_power_ok = 1u;
         }
+    }
+
+    /* 台架诊断：阈值只可能被 ina.thr 改动或走默认宏，这里把生效值和当前
+     * 判定一次打出来；等级变化时再打一行，便于确认"到底有没有判警"。 */
+    if (!s_level_inited) {
+        s_level_inited = 1u;
+        s_last_level = s_level;
+        printf("[INA226] levels: warn=%ldLSB(%ldmA) alert=%ldLSB(%ldmA) "
+               "emerg=%ldLSB(%ldmA)\r\n",
+               (long)s_warn_lsb, (long)(s_warn_lsb / (int32_t)DSO_INA226_CUR_DIV),
+               (long)s_alert_lsb, (long)(s_alert_lsb / (int32_t)DSO_INA226_CUR_DIV),
+               (long)s_emerg_lsb, (long)(s_emerg_lsb / (int32_t)DSO_INA226_CUR_DIV));
+    } else if (s_level != s_last_level) {
+        s_last_level = s_level;
+        printf("[INA226] level -> %u (cur=%ldmA mag=%ldLSB)\r\n",
+               (unsigned)s_level, (long)(lsb / (int32_t)DSO_INA226_CUR_DIV),
+               (long)mag);
     }
 
     if (!s_reported_first_ok) {
@@ -165,11 +190,10 @@ fail:
 static void DSO_Ina226_Task(void *pv)
 {
     (void)pv;
-    printf("[INA226] task start (addr=0x%02X, alert>%d LSB=%d.%03dmV, Rshunt=%dmOhm)\r\n",
+    printf("[INA226] task start (addr=0x%02X, warn/alert/emerg=%ld/%ld/%ld LSB, "
+           "Rshunt=%dmOhm)\r\n",
            (unsigned)DSO_INA226_I2C_ADDR,
-           (int)DSO_INA226_ALERT_LSB,
-           (int)(DSO_INA226_ALERT_LSB * 5 / 2 / 1000),
-           (int)(DSO_INA226_ALERT_LSB * 5 / 2 % 1000),
+           (long)s_warn_lsb, (long)s_alert_lsb, (long)s_emerg_lsb,
            (int)DSO_INA226_SHUNT_MOHM);
     for (;;) {
         ina226_measure_once();
@@ -209,6 +233,48 @@ uint8_t DSO_Ina226_IsValid(void)
 uint8_t DSO_Ina226_GetLevel(void)
 {
     return s_level;
+}
+
+void DSO_Ina226_SetLevelsMa(int warn_ma, int alert_ma, int emerg_ma)
+{
+    int32_t w = s_warn_lsb;
+    int32_t a = s_alert_lsb;
+    int32_t e = s_emerg_lsb;
+
+    if (warn_ma >= 0) {
+        w = (int32_t)warn_ma * (int32_t)DSO_INA226_CUR_DIV;
+    }
+    if (alert_ma >= 0) {
+        a = (int32_t)alert_ma * (int32_t)DSO_INA226_CUR_DIV;
+    }
+    if (emerg_ma >= 0) {
+        e = (int32_t)emerg_ma * (int32_t)DSO_INA226_CUR_DIV;
+    }
+    if (w < 1) { w = 1; }
+    if (a <= w) { a = w + 1; }
+    if (e <= a) { e = a + 1; }
+
+    s_warn_lsb  = w;
+    s_alert_lsb = a;
+    s_emerg_lsb = e;
+    s_level_inited = 0u;   /* 下一帧重新打印生效阈值 */
+    printf("[INA226] thr set: warn=%ldmA alert=%ldmA emerg=%ldmA\r\n",
+           (long)(w / (int32_t)DSO_INA226_CUR_DIV),
+           (long)(a / (int32_t)DSO_INA226_CUR_DIV),
+           (long)(e / (int32_t)DSO_INA226_CUR_DIV));
+}
+
+void DSO_Ina226_GetLevelsMa(int *warn_ma, int *alert_ma, int *emerg_ma)
+{
+    if (warn_ma != NULL) {
+        *warn_ma = (int)(s_warn_lsb / (int32_t)DSO_INA226_CUR_DIV);
+    }
+    if (alert_ma != NULL) {
+        *alert_ma = (int)(s_alert_lsb / (int32_t)DSO_INA226_CUR_DIV);
+    }
+    if (emerg_ma != NULL) {
+        *emerg_ma = (int)(s_emerg_lsb / (int32_t)DSO_INA226_CUR_DIV);
+    }
 }
 
 void DSO_Ina226_SetAlertLimit(uint16_t lsb)

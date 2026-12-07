@@ -118,7 +118,8 @@ python -m tools.rack_test report --run-dir <run_dir> --human-answers answers.jso
 
 清单内容：
 
-1. 基线：YDS2 绿常亮、YDS3 蓝常亮、YDS1 红灭、YDS4 橙灭、蜂鸣器无声。
+1. 基线（2026-11-24 映射）：YDS2 绿常亮（温度正常）、YDS3 蓝常亮（电流正常）、
+   YDS1 红灭（无告警）、YDS4 橙 1 Hz 心跳闪、蜂鸣器无声。
 2. 开关扫描时量线（ON≈0V，OFF≈3.3V）：B1–B8→P0_0–P0_7，B9→P1_0，
    B11→P1_1，B12→P1_2，B14→P1_3，B13→P1_4；B10 无线；PH7（mux G#）≈0V。
 3. 可选：串口 1,152,000 发 `{"cmd":"get_switch","seq":1}`，5 s 内 YDS5 应亮且
@@ -142,8 +143,8 @@ python -m tools.rack_test report --run-dir <run_dir> --human-answers answers.jso
 
 ## 5. 已知固件问题（报告会自动列出）
 
-1. `pcal6524.eth_link` 取的是 `yds` bit3（温度告警），不是网口链路；真实链路看
-   `get_switch.eth_link`。
+1. ~~`pcal6524.eth_link` 取的是 `yds` bit3~~：2026-11-24 起改为真实 `netif`
+   链路；只有旧固件的帧才需要退用 `get_switch.eth_link`。
 2. `ina226_u10/u44.valid` 恒为 1，遥测无法判通信失效。
 3. `atecc608b.chip_info.rev` 是 hex 字符串（规格写 int），另有规格外的 `device_id`。
 4. `ina226_u44` 不上送事件。

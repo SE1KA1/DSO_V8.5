@@ -4,13 +4,12 @@ from __future__ import annotations
 
 DISCREPANCIES = [
     {
-        "id": "pcal_eth_link_mislabel",
-        "title": "pcal6524.eth_link is the temperature-alarm bit, not the link",
-        "detail": ("The module frame computes eth_link from yds bit3 (YDS4, "
-                   "temperature alarm). The true link state is only in "
-                   "get_switch.data.eth_link."),
-        "source": ["User/dso/dso_module_upload.c:386-391",
-                   "User/dso/dso_switch_cmd.c:201-226"],
+        "id": "pcal_eth_link_fixed",
+        "title": "pcal6524.eth_link now reports the real netif link",
+        "detail": ("Fixed on 2026-11-24: eth_link comes from netif_is_up(). "
+                   "Firmware older than that date reported yds bit3 (YDS4) "
+                   "instead; do not mix frames from both builds."),
+        "source": ["User/dso/dso_module_upload.c:385-400"],
     },
     {
         "id": "ina_valid_hardcoded",
@@ -163,23 +162,23 @@ LIMITATIONS = [
 HUMAN_TODO = [
     {
         "id": "HUM-01",
-        "title": "YDS2 green steady on",
-        "instruction": "基线阶段观察 YDS2（绿）：应常亮。",
+        "title": "YDS2 green steady on (temperature normal)",
+        "instruction": "基线阶段观察 YDS2（绿）：SHT40 有效且 level=0，应常亮。",
     },
     {
         "id": "HUM-02",
-        "title": "YDS3 blue steady on",
-        "instruction": "基线阶段观察 YDS3（蓝）：应常亮。",
+        "title": "YDS3 blue steady on (current normal)",
+        "instruction": "基线阶段观察 YDS3（蓝）：U10/U44 均有效且 level=0，应常亮。",
     },
     {
         "id": "HUM-03",
-        "title": "YDS1 red off",
-        "instruction": "基线阶段观察 YDS1（红）：应熄灭。",
+        "title": "YDS1 red off (no alarm)",
+        "instruction": "基线阶段观察 YDS1（红）：无告警，应熄灭。",
     },
     {
         "id": "HUM-04",
-        "title": "YDS4 orange off",
-        "instruction": "基线阶段观察 YDS4（橙）：应熄灭。",
+        "title": "YDS4 orange 1 Hz heartbeat",
+        "instruction": "基线阶段观察 YDS4（橙）：应 1 Hz 闪烁（500ms 亮/500ms 灭）。",
     },
     {
         "id": "HUM-05",
@@ -199,7 +198,7 @@ HUMAN_TODO = [
         "title": "optional USB activity check",
         "instruction": (
             "可选：串口 1,152,000 发 {\"cmd\":\"get_switch\",\"seq\":1}，"
-            "5 s 内 YDS5 应亮且遥测 usb_active 变 1。"),
+            "5 s 内 YDS5（青）应亮且遥测 usb_active 变 1。"),
     },
     {
         "id": "OPT-BOOTLOG",

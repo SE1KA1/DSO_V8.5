@@ -2,6 +2,8 @@
 #include "dso_switch_cmd.h"
 #include "dso_auth_soft.h"
 #include "dso_config.h"
+#include "dso_ui_bridge.h"
+#include "UI_WaveformCtrl.h"
 #include "lwip.h"
 #include "ethernetif.h"
 #include "lwip/sockets.h"
@@ -15,6 +17,7 @@
 
 #define ETH_UPLOAD_PORT 5005
 #define UDP_TEST_PORT   5006
+#define WAVE_STREAM_PORT 5016
 
 static int s_cli=-1, s_srv=-1;
 static SemaphoreHandle_t s_mtx;
@@ -365,5 +368,174 @@ void DSO_ETH_UDP_RX_Init(void)
 {
     if (xTaskCreate(DSO_ETH_UDP_RX_Task, "UDP_RX", 1024, NULL, 1, NULL) != pdPASS) {
         printf("[BOOT] FAIL UDP_RX\r\n");
+    }
+}
+
+/* ---- DSOW waveform stream (TCP 5016, Appendix C) -----------------------
+ * Encodes the current LCD display frame (UI_Waveform_ReadDisplayUIFrame)
+ * into the DSOW binary format used by dsosim/PC clients:
+ *   header 38 B | uint16 y_coords[DSO_DISPLAY_WIDTH] | 6 x float32 trailer
+ * The PC draws y_coords directly (screen column coordinates).
+ */
+#define WAVE_HDR_SIZE   38u
+#define WAVE_TRL_SIZE   24u
+#define WAVE_POINTS     DSO_DISPLAY_WIDTH
+
+static uint32_t wave_crc32_update(uint32_t crc, const uint8_t *data,
+                                  uint32_t len)
+{
+    uint32_t i;
+    int k;
+
+    for (i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (k = 0; k < 8; k++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return crc;
+}
+
+static void wave_put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void wave_put_f32(uint8_t *p, float f)
+{
+    uint32_t v;
+
+    memcpy(&v, &f, sizeof(v));
+    wave_put_u32(p, v);
+}
+
+static int wave_send_all(int fd, const uint8_t *data, int len)
+{
+    int off = 0;
+
+    while (off < len) {
+        int n = lwip_send(fd, &data[off], (size_t)(len - off), 0);
+        if (n <= 0) {
+            return -1;
+        }
+        off += n;
+    }
+    return 0;
+}
+
+static int wave_build(const DSO_UI_Frame *f, uint8_t *buf)
+{
+    uint32_t n = WAVE_POINTS;
+    uint8_t *p = buf;
+    uint16_t *samples = (uint16_t *)(buf + WAVE_HDR_SIZE);
+    uint8_t *meas = buf + WAVE_HDR_SIZE + n * 2u;
+    float lsb = DSO_UI_FrameAdcLsbV(f);
+    uint32_t crc;
+    uint32_t i;
+
+    memcpy(p, "DSOW", 4u);
+    p[4] = 1u;                    /* version */
+    p[5] = 0u;                    /* RAW */
+    p[6] = 0u;                    /* CH1 */
+    p[7] = 8u;                    /* bit width (screen coords) */
+    p[8] = 0u;
+    p[9] = 0u;
+    wave_put_u32(p + 10, (f->sample_rate != 0u) ? f->sample_rate
+                                                : (uint32_t)f->effective_sample_rate_hz);
+    wave_put_u32(p + 14, f->tb_sec_div_ns);
+    wave_put_f32(p + 18, f->tb_time_per_pixel_ns);
+    wave_put_u32(p + 22, 0u);     /* trigger index */
+    wave_put_u32(p + 26, n);
+    wave_put_u32(p + 30, n * 2u);
+
+    for (i = 0; i < n; i++) {
+        int16_t y = f->y_coords[i];
+        samples[i] = (uint16_t)((y < 0) ? 0 : y);
+    }
+
+    wave_put_f32(meas + 0,  f->freq_valid ? f->freq_hz : 0.0f);
+    wave_put_f32(meas + 4,  (float)f->vpp * lsb);
+    wave_put_f32(meas + 8,  f->vrms);
+    wave_put_f32(meas + 12, f->duty_cycle);
+    wave_put_f32(meas + 16, (float)f->vmin * lsb);
+    wave_put_f32(meas + 20, (float)f->vmax * lsb);
+
+    crc = 0xFFFFFFFFu;
+    crc = wave_crc32_update(crc, p, 34u);
+    crc = wave_crc32_update(crc, p + WAVE_HDR_SIZE, n * 2u + WAVE_TRL_SIZE);
+    crc ^= 0xFFFFFFFFu;
+    wave_put_u32(p + 34, crc);
+
+    return (int)(WAVE_HDR_SIZE + n * 2u + WAVE_TRL_SIZE);
+}
+
+static void DSO_ETH_WaveStream_Task(void *pv)
+{
+    struct sockaddr_in addr;
+    /* DSO_UI_Frame is ~6 KB; keep it and the frame buffer out of the task
+     * stack (the original 8 KB stack overflowed and also disturbed the
+     * control channel). */
+    static DSO_UI_Frame s_wave_frame;
+    static uint8_t s_wave_buf[WAVE_HDR_SIZE + WAVE_POINTS * 2u +
+                              WAVE_TRL_SIZE];
+    uint8_t *buf = s_wave_buf;
+    DSO_UI_Frame *frame = &s_wave_frame;
+    int srv;
+    (void)pv;
+
+    while (netif_default == NULL || !netif_is_link_up(netif_default)) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+
+    srv = lwip_socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) {
+        printf("[WAVE] socket fail errno=%d\r\n", errno);
+        vTaskDelete(NULL);
+        return;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = lwip_htons(WAVE_STREAM_PORT);
+    if (lwip_bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        lwip_listen(srv, 1) < 0) {
+        printf("[WAVE] bind/listen %d fail errno=%d\r\n", WAVE_STREAM_PORT, errno);
+        lwip_close(srv);
+        vTaskDelete(NULL);
+        return;
+    }
+    printf("[WAVE] DSOW stream listening :%d\r\n", WAVE_STREAM_PORT);
+
+    for (;;) {
+        int cli = lwip_accept(srv, NULL, NULL);
+        if (cli < 0) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
+        printf("[WAVE] PC connected\r\n");
+        for (;;) {
+            int len;
+
+            UI_Waveform_ReadDisplayUIFrame(frame);
+            len = wave_build(frame, buf);
+            if (wave_send_all(cli, buf, len) != 0) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        printf("[WAVE] PC disconnected\r\n");
+        lwip_close(cli);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+void DSO_ETH_WaveStream_Init(void)
+{
+    if (xTaskCreate(DSO_ETH_WaveStream_Task, "WaveTx", 3072, NULL, 2, NULL)
+            != pdPASS) {
+        printf("[BOOT] FAIL WaveTx\r\n");
     }
 }

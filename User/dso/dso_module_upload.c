@@ -120,12 +120,14 @@ static void up_send_line(const char *line)
     up_unlock();
 }
 
-/* YDS1-5 逻辑点亮掩码（声光联动分级映射，颜色按用户定义）：
- *   YDS1 红  = 电流告警闪烁（等级1/2/3 → 慢闪500/快闪250/爆闪100ms 半周期）
- *   YDS2 绿  = 电流正常常亮（两路电流均 level=0）
- *   YDS3 蓝  = 温度正常常亮（SHT40 level=0）
- *   YDS4 橙  = 温度告警闪烁（同三频分级）
- *   YDS5     = USB 活动（保留）
+/* YDS1-5 逻辑点亮掩码（2026-11-24 重新分配；硬件低电平点亮，本处 1=亮）：
+ *   YDS1 红 = 报警灯：max(温度, U10, U44) 的等级 1/2/3
+ *             → 500/250/100 ms 半周期闪烁（温/流同时告警取更高一级）
+ *   YDS2 绿 = 温度正常常亮（SHT40 有效且 level=0）
+ *   YDS3 蓝 = 电流正常常亮（至少一路电流传感器有效，且有效通道都 level=0）
+ *   YDS4 橙 = 心跳灯 1 Hz（500 ms 亮 / 500 ms 灭）
+ *   YDS5 青 = USB 活动（5 s 内收到过串口行）
+ * 传感器全部无效时对应的"正常"灯熄灭：无法确认正常，不亮绿/蓝。
  */
 static uint8_t mup_yds_state(void)
 {
@@ -133,35 +135,35 @@ static uint8_t mup_yds_state(void)
     uint8_t cur_lv = DSO_Ina226_GetLevel();
     uint8_t u44_lv = DSO_Ina226U44_GetLevel();
     uint8_t tmp_lv = DSO_Sht40_GetLevel();
+    uint8_t lv;
     uint8_t m = 0u;
     uint32_t half;
 
     if (u44_lv > cur_lv) {
         cur_lv = u44_lv;
     }
-    /* YDS1 红：电流告警闪烁 */
-    if (cur_lv > 0u) {
-        half = (cur_lv == 1u) ? 500u : (cur_lv == 2u) ? 250u : 100u;
+    lv = (tmp_lv > cur_lv) ? tmp_lv : cur_lv;
+
+    /* YDS1 红：报警闪烁，温度与电流取最高等级 */
+    if (lv > 0u) {
+        half = (lv == 1u) ? 500u : (lv == 2u) ? 250u : 100u;
         if (((t / half) & 1u) == 0u) {
             m |= 0x01u;
         }
     }
-    /* YDS2 绿：电流正常 */
-    if (cur_lv == 0u) {
+    /* YDS2 绿：温度正常 */
+    if (DSO_Sht40_IsValid() && tmp_lv == 0u) {
         m |= 0x02u;
     }
-    /* YDS3 蓝：温度正常 */
-    if (tmp_lv == 0u) {
+    /* YDS3 蓝：电流正常（至少一路有效；只有全部无效才熄灭） */
+    if ((DSO_Ina226_IsValid() || DSO_Ina226U44_IsValid()) && cur_lv == 0u) {
         m |= 0x04u;
     }
-    /* YDS4 橙：温度告警闪烁 */
-    if (tmp_lv > 0u) {
-        half = (tmp_lv == 1u) ? 500u : (tmp_lv == 2u) ? 250u : 100u;
-        if (((t / half) & 1u) == 0u) {
-            m |= 0x08u;
-        }
+    /* YDS4 橙：心跳灯 1 Hz */
+    if (((t / 500u) & 1u) == 0u) {
+        m |= 0x08u;
     }
-    /* YDS5：USB 活动 */
+    /* YDS5 青：USB 活动 */
     if (DSO_Switch_UsbActive()) {
         m |= 0x10u;
     }
@@ -274,12 +276,16 @@ static void mup_task(void *pv)
             uint8_t ok = DSO_Sht40_IsValid();
             snprintf(js, sizeof(js),
                      "{\"temp_dezi\":%ld,\"rh_centi\":%ld,\"temp_ok\":%u,"
-                     "\"hi_alarm\":%u,\"level\":%u}",
+                     "\"hi_alarm\":%u,\"level\":%u,"
+                     "\"warn_dezi\":%d,\"alert_dezi\":%d,\"emerg_dezi\":%d}",
                      (long)DSO_Sht40_GetTempDezi(),
                      (long)DSO_Sht40_GetRhCenti(),
                      (unsigned)ok,
                      (unsigned)DSO_Sht40_HiAlarm(),
-                     (unsigned)DSO_Sht40_GetLevel());
+                     (unsigned)DSO_Sht40_GetLevel(),
+                     (int)(DSO_SHT40_WARN_CENTI / 10),
+                     (int)(DSO_SHT40_ALARM_HI_CENTI / 10),
+                     (int)(DSO_SHT40_EMERG_CENTI / 10));
             mup_send("sht40", "module.data", js);
             if (prev_sht_ok && !ok) {
                 mup_send("sht40", "module.event",
@@ -289,19 +295,28 @@ static void mup_task(void *pv)
             prev_sht_ok = ok;
         }
 
-        /* 模块 4：ina226_u10 */
+        /* 模块 4：ina226_u10（测量 + 运行时阈值，便于后端算余量） */
         {
-            char js[128];
+            char js[192];
             uint8_t ok = DSO_Ina226_PowerOk();
             uint8_t over = (ok == 0u) ? 1u : 0u;
             uint8_t valid = DSO_Ina226_IsValid();
+            int warn_ma = 0;
+            int alert_ma = 0;
+            int emerg_ma = 0;
+
+            DSO_Ina226_GetLevelsMa(&warn_ma, &alert_ma, &emerg_ma);
             snprintf(js, sizeof(js),
                      "{\"cur_ma\":%ld,\"over_cur\":%u,\"valid\":%u,"
-                     "\"level\":%u,\"bus_mv\":%lu}",
+                     "\"level\":%u,\"bus_mv\":%lu,"
+                     "\"warn_ma\":%d,\"alert_ma\":%d,\"emerg_ma\":%d,"
+                     "\"restore_ma\":%d}",
                      (long)DSO_Ina226_GetCurMa(), (unsigned)over,
                      (unsigned)valid,
                      (unsigned)DSO_Ina226_GetLevel(),
-                     (unsigned long)DSO_Ina226_GetBusMv());
+                     (unsigned long)DSO_Ina226_GetBusMv(),
+                     warn_ma, alert_ma, emerg_ma,
+                     alert_ma * 4 / 5);
             mup_send("ina226_u10", "module.data", js);
             if (!prev_over && over) {
                 mup_send("ina226_u10", "module.event",
@@ -317,17 +332,24 @@ static void mup_task(void *pv)
 
         /* 模块 5：ina226_u44（核心板 U44，0x40/20mΩ） */
         {
-            char js[128];
+            char js[192];
             uint8_t ok44 = DSO_Ina226U44_PowerOk();
             uint8_t over44 = (ok44 == 0u) ? 1u : 0u;
             uint8_t valid44 = DSO_Ina226U44_IsValid();
             snprintf(js, sizeof(js),
                      "{\"cur_ma\":%ld,\"over_cur\":%u,\"valid\":%u,"
-                     "\"level\":%u,\"bus_mv\":%lu}",
+                     "\"level\":%u,\"bus_mv\":%lu,"
+                     "\"warn_ma\":%d,\"alert_ma\":%d,\"emerg_ma\":%d,"
+                     "\"restore_ma\":%d}",
                      (long)DSO_Ina226U44_GetCurMa(), (unsigned)over44,
                      (unsigned)valid44,
                      (unsigned)DSO_Ina226U44_GetLevel(),
-                     (unsigned long)DSO_Ina226U44_GetBusMv());
+                     (unsigned long)DSO_Ina226U44_GetBusMv(),
+                     (int)(DSO_INA226U44_WARN_LSB / DSO_INA226U44_CUR_DIV),
+                     (int)(DSO_INA226U44_ALERT_LSB / DSO_INA226U44_CUR_DIV),
+                     (int)(DSO_INA226U44_EMERG_LSB / DSO_INA226U44_CUR_DIV),
+                     (int)((DSO_INA226U44_ALERT_LSB * 4 / 5) /
+                           DSO_INA226U44_CUR_DIV));
             mup_send("ina226_u44", "module.data", js);
         }
 
@@ -382,16 +404,31 @@ static void mup_task(void *pv)
             mup_send("watchdog", "module.data", js);
         }
 
-        /* 模块 2：pcal6524（13 开关位图 + YDS1-5 逻辑点亮状态） */
+        /* 模块 2：pcal6524（开关位图 + YDS 实际状态 + 心跳 + 静音/总等级） */
         {
             char js[192];
             uint16_t sw = DSO_Switch_GetBitmap();
             uint8_t yds = mup_yds_state();
+            uint8_t eth = (netif_default != NULL &&
+                           netif_is_up(netif_default)) ? 1u : 0u;
+            uint8_t al = DSO_Ina226_GetLevel();
+            uint8_t lv44 = DSO_Ina226U44_GetLevel();
+            uint8_t lvT = DSO_Sht40_GetLevel();
+
+            if (lv44 > al) {
+                al = lv44;
+            }
+            if (lvT > al) {
+                al = lvT;
+            }
             snprintf(js, sizeof(js),
-                     "{\"sw\":%u,\"yds\":%u,\"eth_link\":%u,\"usb_active\":%u}",
-                     (unsigned)sw, (unsigned)yds,
-                     (unsigned)((yds & 0x08u) ? 1u : 0u),
-                     (unsigned)((yds & 0x10u) ? 1u : 0u));
+                     "{\"sw\":%u,\"yds\":%u,\"eth_link\":%u,\"usb_active\":%u,"
+                     "\"hb_tick\":%lu,\"buzzer_mute\":%u,\"alarm_level\":%u}",
+                     (unsigned)sw, (unsigned)yds, (unsigned)eth,
+                     (unsigned)((yds & 0x10u) ? 1u : 0u),
+                     (unsigned long)(((uint32_t)xTaskGetTickCount() *
+                                      portTICK_PERIOD_MS) / 500u),
+                     (unsigned)DSO_Switch_BuzzerMute(), (unsigned)al);
             mup_send("pcal6524", "module.data", js);
         }
     }

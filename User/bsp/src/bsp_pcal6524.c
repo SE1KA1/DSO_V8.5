@@ -23,7 +23,9 @@
 #define PCAL6524_REG_CFG0  0x0Cu
 /* 宏定义: PCAL6524_REG_CFG1 - P1 方向寄存器（0=输出）。 */
 #define PCAL6524_REG_CFG1  0x0Du
-/* P2 输出/方向（YDS1-5 LED，低电平点亮；地址按 PCAL6524 手册 0x06/0x0E，真机核对） */
+/* P2 输出/方向（YDS1-5 LED，低电平点亮；地址按 PCAL6524 手册 0x06/0x0E，真机核对）
+ * YDS1 红=报警闪烁 / YDS2 绿=温度正常 / YDS3 蓝=电流正常 /
+ * YDS4 橙=心跳 1 Hz / YDS5 青=USB 活动。 */
 #define PCAL6524_REG_OUT2  0x06u
 #define PCAL6524_REG_CFG2  0x0Eu
 /* 宏定义: PCAL6524_REG_ODC - 输出端口配置（0=推挽，1=开漏；三组端口全局）。 */

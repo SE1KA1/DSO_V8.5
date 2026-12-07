@@ -340,12 +340,14 @@ class FakeDevice:
             if (not isinstance(index, int) or not isinstance(on, int)
                     or index < 0 or index >= 14 or on not in (0, 1)):
                 return self._ack(seq, cmd, "error", "bad_param")
-            if index != 9:
-                if on:
-                    self.sw_bitmap |= (1 << index)
-                else:
-                    self.sw_bitmap &= ~(1 << index)
-            return self._ack(seq, cmd)
+            if index == 9:
+                # B10 has no hardware line; the real firmware rejects it.
+                return self._ack(seq, cmd, "error", "unused_switch")
+            if on:
+                self.sw_bitmap |= (1 << index)
+            else:
+                self.sw_bitmap &= ~(1 << index)
+            return self._ack(seq, cmd, data={"sw": int(self.sw_bitmap)})
         if cmd == "set_buzzer":
             on = params.get("on")
             if not isinstance(on, int) or on not in (0, 1):

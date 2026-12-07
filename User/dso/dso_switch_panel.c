@@ -33,8 +33,7 @@ static int      s_last_wr_rc = -999;
 static uint16_t s_last_p0p1 = 0;
 static uint32_t s_write_count = 0;
 
-/* B10（idx 9）悬空不可控 */
-#define SW_IDX_UNUSED  9
+/* B10（idx 9）悬空不可控；SW_IDX_UNUSED 定义在 dso_switch_panel.h */
 
 /* 由 14 位开关 bitmap 生成 PCAL6524 P0P1 输出（开关 ON=低电平 → 取反） */
 static uint16_t switch_to_p0p1(uint16_t sw)

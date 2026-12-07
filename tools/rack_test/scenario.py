@@ -420,7 +420,8 @@ class Scenario:
                 after = self.control.get_switch()
                 changed = ((int(after.get("sw", 0))
                             ^ int(before.get("sw", 0))) & 0x200) != 0
-                idx9 = {"ack_ok": ack.get("result") == "ok",
+                idx9 = {"rejected": ack.get("result") == "error",
+                        "error": ack.get("error", ""),
                         "bit_changed": changed,
                         "sw_before": before.get("sw"),
                         "sw_after": after.get("sw")}

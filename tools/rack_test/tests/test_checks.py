@@ -175,9 +175,10 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(self._find(results, "PCI-02").status, checks.PASS)
         self.assertEqual(self._find(results, "PCI-03").status, checks.PASS)
 
-    def test_pcal_eth_link_consistency(self):
+    def test_pcal_usb_bit_consistency(self):
+        # yds bit4 = 0 but usb_active says 1 -> derived bit mismatch.
         stats = snapshot(pcal6524=slot(
-            last={"sw": 0, "yds": 0x0E, "eth_link": 0, "usb_active": 0}))
+            last={"sw": 0, "yds": 0x0E, "eth_link": 1, "usb_active": 1}))
         results = checks.module_checks(self.cfg, stats, stats)
         self.assertEqual(self._find(results, "PCI-02").status, checks.FAIL)
 
@@ -224,7 +225,8 @@ class ChecksTests(unittest.TestCase):
                          "error": "bad_param"},
                         {"index": -1, "rejected": True,
                          "error": "bad_param"}],
-            "idx9": {"ack_ok": True, "bit_changed": False},
+            "idx9": {"rejected": True, "error": "unused_switch",
+                     "bit_changed": False},
             "restored": True,
             "final_sw": 0,
             "control_lost": False,
