@@ -1554,6 +1554,25 @@ static void low_level_init(struct netif *netif)
   }
 
   /*
+   * This board has two MDIO devices: address 0 is an RTL8211F
+   * (0x001C/0xC916, RGMII-only, not the RMII data path) and address 1 is the
+   * LAN8720A (0x0007/0xC0F1). LAN8742_Init() scans the LAN8720 SMR (reg 0x12)
+   * and stops at address 0, so link/autoneg reads come from the wrong PHY and
+   * stay 0 forever. Select address 1 only after validating its PHY ID.
+   */
+  {
+    uint32_t phy1_id1 = 0U;
+    uint32_t phy1_id2 = 0U;
+    if((LAN8742.DevAddr != 1U) &&
+       (ETH_PHY_IO_ReadReg(1U, LAN8742_PHYI1R, &phy1_id1) == 0) &&
+       (ETH_PHY_IO_ReadReg(1U, LAN8742_PHYI2R, &phy1_id2) == 0) &&
+       (phy1_id1 == 0x0007U) && (phy1_id2 == 0xC0F1U))
+    {
+      LAN8742.DevAddr = 1U;
+    }
+  }
+
+  /*
    * LAN8720A cold power-up can be marginal if the MAC touches it while the
    * 50 MHz RMII clock and strap/autoneg state are still settling. Do a PHY
    * soft reset here, after MDIO works, then restart normal autoneg mode.

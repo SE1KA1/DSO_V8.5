@@ -122,6 +122,14 @@ void DSO_ETH_Upload_Task(void *pv)
      * reference project has 3s osDelay before MX_LWIP_Init. */
     vTaskDelay(pdMS_TO_TICKS(3000));
     MX_LWIP_Init();
+    /* RMII pin audit: AF11 must survive the other init modules. */
+    printf("[ETH] GPIOA MODER=%08lX AFR0=%08lX AFR1=%08lX\r\n",
+           (unsigned long)GPIOA->MODER, (unsigned long)GPIOA->AFR[0],
+           (unsigned long)GPIOA->AFR[1]);
+    printf("[ETH] GPIOC MODER=%08lX AFR0=%08lX GPIOG MODER=%08lX "
+           "AFR1=%08lX\r\n",
+           (unsigned long)GPIOC->MODER, (unsigned long)GPIOC->AFR[0],
+           (unsigned long)GPIOG->MODER, (unsigned long)GPIOG->AFR[1]);
     {
         struct netif *nf = netif_default;
         printf("[ETH] netif_def=%p up=%d ip=0x%lX\r\n",
@@ -131,6 +139,12 @@ void DSO_ETH_Upload_Task(void *pv)
     /* 链路诊断：立即查 PHY 应答与 REF_CLK；3s 后（自动协商期）再查 link 状态 */
     ETH_DebugDumpStatus();
     vTaskDelay(pdMS_TO_TICKS(3000));
+    printf("[ETH] +3s GPIOA MODER=%08lX AFR0=%08lX AFR1=%08lX "
+           "GPIOC MODER=%08lX AFR0=%08lX GPIOG MODER=%08lX AFR1=%08lX\r\n",
+           (unsigned long)GPIOA->MODER, (unsigned long)GPIOA->AFR[0],
+           (unsigned long)GPIOA->AFR[1],
+           (unsigned long)GPIOC->MODER, (unsigned long)GPIOC->AFR[0],
+           (unsigned long)GPIOG->MODER, (unsigned long)GPIOG->AFR[1]);
     ETH_DebugDumpStatus();
     vTaskDelay(pdMS_TO_TICKS(2000));
 
@@ -458,7 +472,7 @@ static int wave_build(const DSO_UI_Frame *f, uint8_t *buf)
 
     wave_put_f32(meas + 0,  f->freq_valid ? f->freq_hz : 0.0f);
     wave_put_f32(meas + 4,  (float)f->vpp * lsb);
-    wave_put_f32(meas + 8,  f->vrms);
+    wave_put_f32(meas + 8,  f->vrms * lsb);
     wave_put_f32(meas + 12, f->duty_cycle);
     wave_put_f32(meas + 16, (float)f->vmin * lsb);
     wave_put_f32(meas + 20, (float)f->vmax * lsb);
@@ -534,7 +548,7 @@ static void DSO_ETH_WaveStream_Task(void *pv)
 
 void DSO_ETH_WaveStream_Init(void)
 {
-    if (xTaskCreate(DSO_ETH_WaveStream_Task, "WaveTx", 3072, NULL, 2, NULL)
+    if (xTaskCreate(DSO_ETH_WaveStream_Task, "WaveTx", 1024, NULL, 2, NULL)
             != pdPASS) {
         printf("[BOOT] FAIL WaveTx\r\n");
     }

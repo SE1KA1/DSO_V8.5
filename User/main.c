@@ -564,13 +564,13 @@ int main(void)
 
 #if (USE_DSO_ENGINE != 0) && (Y_T_AB_DISABLE_DSO_ENGINE_TASK == 0)
     /* DSO：ETS 等路径 + Y-T 下 MainTask/引擎交互栈较深；与 heap 中 configTOTAL_HEAP_SIZE 同步裕量。 */
-    if (xTaskCreate(DSO_Engine_Task, "DSOEng", 10240, NULL, 1, &g_dso_engine_task) != pdPASS) {
+    if (xTaskCreate(DSO_Engine_Task, "DSOEng", 8192, NULL, 1, &g_dso_engine_task) != pdPASS) {
         printf("[BOOT] FAIL DSO_Engine_Task\r\n");
         Error_Handler(__FILE__, __LINE__);
     }
 #else
     /* 假 ADC 数据（无探头时调 UI） */
-    if (xTaskCreate(ADC_FakeData_Task, "FakeADC", 2048, NULL, 1, NULL) != pdPASS) {
+    if (xTaskCreate(ADC_FakeData_Task, "FakeADC", 1024, NULL, 1, NULL) != pdPASS) {
         printf("[BOOT] FAIL FakeADC\r\n");
         Error_Handler(__FILE__, __LINE__);
     }
@@ -589,10 +589,10 @@ int main(void)
     RtosCpuStats_TaskCreate();
 #endif
 
-    if (xTaskCreate(DSO_ETH_Upload_Task, "ETH_Up", 2560, NULL,
+    if (xTaskCreate(DSO_ETH_Upload_Task, "ETH_Up", 2048, NULL,
                     DSO_ETH_UP_TASK_PRIO, NULL) != pdPASS)
     { printf("[BOOT] FAIL ETH_Up\r\n"); Error_Handler(__FILE__, __LINE__); }
-    if (xTaskCreate(DSO_Ping_Task, "Ping", 1024, NULL, 1, NULL) != pdPASS)
+    if (xTaskCreate(DSO_Ping_Task, "Ping", 768, NULL, 1, NULL) != pdPASS)
     { printf("[BOOT] FAIL Ping\r\n"); Error_Handler(__FILE__, __LINE__); }
 #if !DSO_RACK_TEST_BUILD
     DSO_ETH_UDP_RX_Init();
@@ -602,7 +602,7 @@ int main(void)
 
 #if FMC16_ENABLE
     /* FMC16 云桥服务任务：1ms 轮询 FMC 总线、解析协议包、维护链路 */
-    if (xTaskCreate(FMC16_Service_Task, "FMC16", 2048, NULL, 1, NULL) != pdPASS)
+    if (xTaskCreate(FMC16_Service_Task, "FMC16", 1536, NULL, 1, NULL) != pdPASS)
     { printf("[BOOT] FAIL FMC16\r\n"); Error_Handler(__FILE__, __LINE__); }
 #endif
 
