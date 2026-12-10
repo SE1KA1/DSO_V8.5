@@ -51,6 +51,7 @@ Exp/
   Appendix_E_EEPROM_Tool/ 附录 E：I2C EEPROM 工具（3.2" UI + PySide6）
   Appendix_F_QSPI_Flash/  附录 F：QSPI Flash 工具（32 MB NOR + PySide6）
   Appendix_G_SD_FatFS/    附录 G：SD 卡 / FAT32 工具（PySide6）
+  Appendix_H_USB3300/     附录 H：USB3300 高速主机工具（PySide6）
   Doc/           公共文档与实验指导模板
   ci/            CI 脚本
 ```
@@ -177,6 +178,10 @@ GitHub Actions（`.github/workflows/exp-ci.yml`）：
   （PC8-12/PD2），CID/CSD、MBR/BPB、根目录与 FAT 链解析，
   `S/L/C/R/W/V/T` 串口命令（目录、文件读、扇区读写校验、吞吐），
   3.2" LCD 状态 + PySide6 目录/文件/扇区界面；
+- 附录 H USB3300 高速主机工具：`Appendix_H_USB3300`，OTG_HS +
+  USB3300 ULPI（480 Mbps，60 MHz），ULPI 时钟/GSNPSID/HPRT0 诊断、
+  MSC U 盘枚举与 FAT32 解析，`S/P/D/M/L/R/T` 串口命令，
+  3.2" LCD 状态 + PySide6 诊断/目录/扇区界面；
 - 公共文档：环境、引脚冲突表、实验指导模板。
 
 > Lab03 的 8 按键（F1..F8）经 XO2 FMC16 轮询，不在 STM32 EXTI 上；
