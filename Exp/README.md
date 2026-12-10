@@ -50,6 +50,7 @@ Exp/
   Appendix_D_FreqMeter/ 附录 D：频率计（TIM2 + 3.2" UI + PySide6）
   Appendix_E_EEPROM_Tool/ 附录 E：I2C EEPROM 工具（3.2" UI + PySide6）
   Appendix_F_QSPI_Flash/  附录 F：QSPI Flash 工具（32 MB NOR + PySide6）
+  Appendix_G_SD_FatFS/    附录 G：SD 卡 / FAT32 工具（PySide6）
   Doc/           公共文档与实验指导模板
   ci/            CI 脚本
 ```
@@ -172,6 +173,10 @@ GitHub Actions（`.github/workflows/exp-ci.yml`）：
   （QSPI_BK1，4 字节地址模式），`S/R/W/E/V/Q` 串口命令、自动扇区
   擦除/页拆分，3.2" LCD 状态 + PySide6 读写/擦除/校验/四线读与
   hex dump；
+- 附录 G SD 卡/FAT32 工具：`Appendix_G_SD_FatFS`，SDMMC1 4 位
+  （PC8-12/PD2），CID/CSD、MBR/BPB、根目录与 FAT 链解析，
+  `S/L/C/R/W/V/T` 串口命令（目录、文件读、扇区读写校验、吞吐），
+  3.2" LCD 状态 + PySide6 目录/文件/扇区界面；
 - 公共文档：环境、引脚冲突表、实验指导模板。
 
 > Lab03 的 8 按键（F1..F8）经 XO2 FMC16 轮询，不在 STM32 EXTI 上；

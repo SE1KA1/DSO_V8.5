@@ -1022,20 +1022,36 @@ static void cmd_execute(char *line, uint16_t *counter)
     (void)rc;
 }
 
+static uint32_t s_last_rx_tick;
+
+static void cmd_finish(uint16_t *counter)
+{
+    if (s_line_len != 0u) {
+        s_line[s_line_len] = 0;
+        cmd_execute(s_line, counter);
+        s_line_len = 0u;
+    }
+}
+
 static void cmd_poll(uint16_t *counter)
 {
     uint8_t ch;
 
     while (rx_pop(&ch) == 0) {
         if (ch == '\r' || ch == '\n') {
-            if (s_line_len != 0u) {
-                s_line[s_line_len] = 0;
-                cmd_execute(s_line, counter);
-                s_line_len = 0u;
+            cmd_finish(counter);
+        } else {
+            if (s_line_len < (uint16_t)(sizeof(s_line) - 1u)) {
+                s_line[s_line_len++] = (char)ch;
             }
-        } else if (s_line_len < (uint16_t)(sizeof(s_line) - 1u)) {
-            s_line[s_line_len++] = (char)ch;
+            s_last_rx_tick = HAL_GetTick();
         }
+    }
+    /* A pasted block or a single "send" often has no trailing CR/LF on the
+     * last line; 150 ms of silence means the line is complete. */
+    if (s_line_len != 0u &&
+        (HAL_GetTick() - s_last_rx_tick) >= 150u) {
+        cmd_finish(counter);
     }
 }
 
