@@ -1,0 +1,17 @@
+[ProjectHeader]
+FileVersion=3
+ProjectName=Lab06_EXTI_Key
+[GeneratedFiles]
+HeaderPathInc=Core/Inc
+SourcePathSrc=Core/Src
+StartupPathSrc=startup
+DriversPathInc=Drivers/CMSIS/Include;Drivers/CMSIS/Device/ST/STM32H7xx/Include;Drivers/STM32H7xx_HAL_Driver/Inc
+DriversPathSrc=Drivers/STM32H7xx_HAL_Driver/Src
+MiddlwaresPathInc=
+MiddlwaresPathSrc=
+LibName=
+LibPath=
+[PreviousFiles]
+[PreviousGenFiles]
+[BackupFiles]
+[UserFiles]

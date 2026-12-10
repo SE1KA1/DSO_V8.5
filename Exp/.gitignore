@@ -18,3 +18,10 @@ STM32CubeIDE/Debug/
 STM32CubeIDE/Release/
 .metadata/
 .ci-ws*/
+
+# Keil intermediate listings inside Appendix A/B project folders
+**/MDK-ARM*/Objects/
+*.htm
+*.lnp
+# diagnostic copy of the Ethernet delivery firmware, not part of the suite
+Appendix_B_Ethernet_probe/

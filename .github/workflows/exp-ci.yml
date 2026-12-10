@@ -1,0 +1,45 @@
+name: exp-ci
+
+on:
+  push:
+    paths:
+      - "Exp/**"
+      - ".github/workflows/exp-ci.yml"
+  pull_request:
+    paths:
+      - "Exp/**"
+      - ".github/workflows/exp-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  assets:
+    name: assets / structure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Exp structure
+        run: python Exp/ci/check_assets.py
+
+  gcc:
+    name: GCC / CubeIDE toolchain baseline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arm-none-eabi-gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi make
+      - name: Build all labs
+        run: bash Exp/ci/build_gcc.sh
+
+  keil:
+    name: Keil / self-hosted Windows
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Keil projects (skip if none)
+        shell: cmd
+        run: Exp\ci\build_keil.bat
